@@ -30,7 +30,7 @@ from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
-from .sections import Config
+from .sections import Config, unread_reason
 
 __all__ = [
     "LAYER_NAMES",
@@ -241,4 +241,33 @@ def load_config(
     if overrides:
         _merge(merged, overrides, "arguments", sources)
 
-    return ResolvedConfig(Config.from_dict(merged), sources)
+    config = Config.from_dict(merged)
+    _refuse_unread(config, sources)
+    return ResolvedConfig(config, sources)
+
+
+def _refuse_unread(config: Config, sources: dict[str, str]) -> None:
+    """Raise if any layer changed a setting that no code reads.
+
+    Compared on the built sections rather than the raw layer values, so a TOML
+    list and the tuple default it coerces to count as the same value.
+    """
+    default = Config()
+    problems: list[str] = []
+    for dotted, layer in sorted(sources.items()):
+        section, _, key = dotted.partition(".")
+        reason = unread_reason(section, key)
+        if reason is None:
+            continue
+        value = getattr(getattr(config, section), key)
+        if value != getattr(getattr(default, section), key):
+            problems.append(f"  [{section}] {key} = {value!r}, from {layer}: {reason}")
+    if problems:
+        raise ValueError(
+            "These settings are set, but no code reads them, so they would "
+            "change nothing:\n"
+            + "\n".join(problems)
+            + "\nRemove them from the configuration. A setting that should take "
+            "effect needs code that reads it; see "
+            "specmod.config.sections.UNREAD."
+        )

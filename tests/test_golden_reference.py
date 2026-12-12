@@ -287,11 +287,20 @@ def test_the_settings_behind_the_reference_are_still_current() -> None:
         now = _flatten(resolved.config.to_dict())
 
     was = _flatten(stamp["values"])
+    # A setting added to the schema after the capture is absent from the stamp.
+    # At its shipped default it describes behaviour that already existed — the
+    # rule for adding one — so it is not a difference. Any other value is, and
+    # the golden numbers themselves are what show whether a default kept that
+    # promise.
+    shipped = _flatten(cfg.Config().to_dict())
     moved = [
         f"  {key}: {was.get(key, '<absent>')!r} -> {now.get(key, '<absent>')!r}"
         for key in sorted(set(was) | set(now))
         if was.get(key) != now.get(key)
+        and not (key not in was and now.get(key) == shipped.get(key))
     ]
+    if not moved:
+        return
     raise AssertionError(
         "\n".join(
             [
