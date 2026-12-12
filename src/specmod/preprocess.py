@@ -289,7 +289,16 @@ def _horizontal_azimuth(tr: Trace, inventory: Inventory | None) -> float:
     """The azimuth of a horizontal, from the inventory or else its code."""
     if inventory is not None:
         try:
-            orientation = inventory.get_orientation(tr.id, datetime=tr.stats.starttime)
+            # ObsPy warns when two epochs both match and takes the first; that
+            # is not a rotation problem, and it would read as one beside the
+            # warnings this module raises.
+            with warnings.catch_warnings():
+                warnings.filterwarnings(
+                    "ignore", "Found more than one matching", UserWarning
+                )
+                orientation = inventory.get_orientation(
+                    tr.id, datetime=tr.stats.starttime
+                )
         except Exception:  # ObsPy raises a bare Exception when nothing matches
             orientation = {}
         azimuth = orientation.get("azimuth")

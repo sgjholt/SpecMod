@@ -227,6 +227,17 @@ class TestWhatItRefuses:
         with pytest.raises(ValueError, match="no back_azimuth"):
             pre.to_radial_transverse(st)
 
+    def test_an_ambiguous_inventory_raises_no_rotation_warning(self) -> None:
+        """Two epochs matching one channel is ObsPy's to report, not ours."""
+        azimuths = {"HH1": 32.0, "HH2": 122.0}
+        inventory = _inventory(azimuths)
+        inventory += _inventory(azimuths)  # the same channels twice
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            (tr,) = pre.to_radial_transverse(_sensor(azimuths), inventory)
+        _, transverse = _truth()
+        assert tr.data == pytest.approx(transverse)
+
     def test_horizontals_of_different_lengths_are_cut_to_their_overlap(self) -> None:
         st = _sensor({"HHN": 0.0, "HHE": 90.0})
         st[1].data = st[1].data[100:]
