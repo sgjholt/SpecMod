@@ -336,9 +336,11 @@ moves. The count stands at zero.
 The experiment that checks this package against the paper it was written for:
 Figure 2, the per-trace fits of Table S2, and the event Mw, rerun from the
 data. [The plan](notes/magna-reproduction.md) covers the data, the steps and
-how each is validated. It also lists what has to be built first. The most
-important item is the paper's three-band SNR selection gate: the study file
-configures it, but nothing applies it.
+how each is validated, checked against the manuscript. It also lists what has
+to be built first: acquisition over a whole catalogue, a resumable runner, the
+comparison against Table S2, and the Mw inputs. The last are the published
+G(R) and station corrections (Tables S3 and S4), and an event Mw taken as the
+median of the station values, as the paper does.
 
 ```{toctree}
 :hidden:

@@ -7,10 +7,10 @@ itself is meant for a Windows workstation, because the full dataset is too
 large for a cloud session. Nothing here has been fetched or run against Magna
 data yet. Every number is labelled as one of three kinds:
 
-- **published**: it comes from the paper, as transcribed in
+- **published**: it comes from the paper. The manuscript (third revision,
+  `...SRL3`) has been read against this plan, and
   [`studies/magna_2020_paper.toml`](https://github.com/sgjholt/SpecMod/blob/main/studies/magna_2020_paper.toml)
-  and §5.2.4 of
-  [`REFACTOR_PLAN.md`](https://github.com/sgjholt/SpecMod/blob/main/docs/REFACTOR_PLAN.md);
+  transcribes its workflow;
 - **measured**: it was measured in the repository, with the place stated;
 - **estimate**: it is arithmetic on the other two, to be replaced by a pilot
   measurement.
@@ -22,26 +22,29 @@ Where the paper or the data cannot settle something, it is listed under
 
 | Target | Paper item | SpecMod route | Status |
 |---|---|---|---|
-| One spectrum and its fit, US.DUG, mainshock | **Figure 2** | `spectrum_set_from_streams`, then `fit_event` | Runnable once gap G1 is closed |
-| Per-trace Ω, `f_c`, `t*` | **Table S2** (11,226 Ω, published) | the same, over every event | Needs G1–G5 |
-| Spectrum selection: which (event, channel) pairs pass | Implied by Table S2's rows | `[snr]` three-band gate | **Gap G1**: the gate is configured but not applied |
+| One spectrum and its fit, US.DUG (broadband, **40 Hz**), mainshock | **Figure 2** | `spectrum_set_from_streams`, then `fit_event` | Runnable once G1 and G2 are merged (#61) |
+| Per-trace Ω, `f_c`, `t*` | **Table S2** (11,226 Ω, published) | the same, over every event | Needs G3–G5 |
+| Fit band per trace: the SNR > 3 bandwidth, mostly 0.6–35 Hz | Figure 2 caption, **Figure S1** | `[snr]` band selection | Built |
+| Spectrum selection: which (event, channel) pairs pass | Implied by Table S2's rows | `[snr]` three-band gate | **G1**, closed by #61 |
 | Two-stage fit: event `f_c` as the inverse-hypocentral-distance-weighted mean, then a refit | Method section | `specmod.staged.fit_event`, `[geometry] distance_measure = "rhyp"` | Built |
-| Event Mw | Main result; **Table S1** (nine MT-constrained events, Mw 3.40–5.54, published) | `specmod.magnitude.event_magnitude` | Needs G6: G(R), site terms and source-depth medium values |
+| G(R) at 18 distance nodes and 88 station corrections | **Tables S3, S4**; **Figures 3–6** | Used as data (G6); recomputing them is G8 | Needs G6 |
+| Event Mw for 635 events: the **median** of station Mw, with its standard deviation and standard error | **Table S7**; **Figures 12, 13** | `specmod.magnitude.event_magnitude` | Needs G6 and G9 |
+| The nine MT-constrained events, Mw 3.40–5.54 | **Table S1** | Reference values | — |
 | Throughput: 96,169 waveforms in ~4 h on one core (published) | Performance claim | Measured during the run | Recorded, not pass/fail |
 
-The rest of the paper's figures and tables are not transcribed anywhere in the
-repository, so this plan does not name them. Open question 1 asks for them.
-
-Out of scope, because SpecMod does not do them: the coda-envelope Mw the paper
-compares against, the ML values, and the moment-tensor inversions behind
-Table S1. Those come in as reference values.
+Out of scope, because SpecMod does not do them: the coda-calibration Mw
+(Figures 7–11, Tables S5 and S6, from the Coda Calibration Tool), the ML and
+MC values, and the moment-tensor inversions behind Table S1. Those come in as
+reference values. Figure 11 and the combined magnitude in Figures 12 and 13
+need the coda catalogue as input.
 
 ## Data
 
 | | Value | Kind |
 |---|---|---|
 | Events | 2,103 UUSS-located, 2020-03-18 to 2020-04-30, ML 0.7 to Mw 5.7 | published |
-| Stations | 88 within 400 km: UU 73 (42 broadband, 31 strong motion), IW 5, US 4, IE 3, N4/NN/RE 1 each | published |
+| Catalogue | 763 events with a preferred ML (0.20–4.19) and 1,311 with a preferred MC (−0.56–4.17), from the UUSS Magna sequence catalogue | published |
+| Stations | 88 within 400 km: UU 73 (42 broadband at 100 Hz, 2 of them also at 40 Hz; 31 strong motion at 100 Hz), and 15 other broadband (6 at 100 Hz, 9 at 40 Hz) from IE 3, IW 5, N4 1, NN 1, RE 1, US 4 | published |
 | Source | IRIS/EarthScope FDSN; event ids from USGS ComCat (`uu60363602` is the mainshock) | published, `datasets/magna_2020.toml` |
 | Window per channel | 60 s before origin to 300 s after: 36,000 samples at 100 Hz | config |
 | Channels per event | ~507 for 88 stations, when HH, BH, HN and EN are all fetched | measured in a live fetch, REFACTOR_PLAN §5.2.1 |
@@ -102,27 +105,31 @@ with `specmod migrate-names` before it goes on this drive.
 
 ## Preprocessing, per event
 
-This is the published workflow, mapped onto current calls. The study file
-supplies every value. Steps marked **G2** are settings in the study file that
-no code reads yet, so the run script has to pass them explicitly.
+This is the published workflow, mapped onto current calls, and checked against
+the manuscript's nine steps. The study file supplies every value. With #61
+merged every step reads its values from the study file; without it, the
+steps marked **G2** must be passed by hand.
 
 1. **Read** `waveforms\*` and the inventory. Drop any trace with a gap inside
-   its signal or noise window. How 0.1.1 handled gaps is open question 9.
+   its signal or noise window. How 0.1.1 handled gaps is open question 8.
 2. **Choose an instrument at co-sited stations** (HH or BH beside HN or EN).
    The paper uses both broadband and strong-motion stations, but its rule for a
-   station that has both is not transcribed (open question 10). Until it is
+   station that has both is not transcribed (open question 9). Until it is
    answered, keep both and record the instrument in each row.
 3. **Correct the response to ground velocity.** `demean`, `taper`, then
-   `remove_response(inventory, output="VEL")`. The paper states no `pre_filt`
-   (open question 11).
+   `remove_response(inventory, output="VEL", pre_filt=...)`. The manuscript says
+   each trace is converted "for the frequency range specified by that
+   station's response file", so the pre-filter follows each response's usable
+   band rather than one fixed band. How that band was read off the response is
+   open question 10.
 4. **Rotate to the transverse.** First `Stream.rotate("->ZNE", inventory=inv)`,
    which handles 1/2-oriented sensors. Then set `back_azimuth` with
    `specmod.preprocess.with_distance` and call `rotate("NE->RT")`. Keep T. This
    is ObsPy; SpecMod has no wrapper for it.
-5. **Arrivals** from group velocities: `with_theoretical_picks(st, otime,
-   p=5.9, s=3.4, dmetric=...)` (**G2**). The function's defaults are `s=2.9`
-   and `dmetric="repi"`, so both must be passed explicitly. Which distance the
-   paper timed arrivals from is open question 12.
+5. **Arrivals** from group velocities: `with_theoretical_picks(st, otime)`,
+   which reads `p_velocity = 5.9`, `s_velocity = 3.4` and `arrival_distance =
+   "rhyp"` from the study file (**G2**). Arrivals were timed over hypocentral
+   distance: the author confirmed it, since the manuscript doesn't say.
 6. **Signal window**: `s_window(st, rafp=0.8, tafs=20,
    time_after="absolute_time", refine_window=True)`. That is 20 s from 80% of
    the Pg–Sg time, refined to the 1st–99th percentiles of the cumulative
@@ -136,7 +143,13 @@ no code reads yet, so the run script has to pass them explicitly.
    NW 3 and K 5, adaptive weighting, normalisation to the variance, 151
    log-spaced bins, and the `[snr]` noise settings.
 9. **Selection**: keep a spectrum only if its SNR exceeds 3 in **each** of the
-   2–4, 4–6 and 6–8 Hz bands (**G1**).
+   2–4, 4–6 and 6–8 Hz bands (**G1**). The study measures each band as a ratio
+   of unbinned means (`band_snr_method = "unbinned"`), as 0.1.1 did. The
+   manuscript lists binning (its step 8) before selection (step 9), which
+   reads as a test on the binned spectra. `"binned"` is the first setting to
+   try if stage 3's selection misses Table S2. An exact match is not required:
+   the goal is the closest reproduction, and a definition that turns out
+   better is kept.
 10. **Fit**: `fit_event(spectra)`, in the same `using` block, with a Brune velocity model, Powell, and
     inverse-`rhyp` weighting. Stage 1 fits Ω, `f_c` and `t*` free. Stage 2
     fixes the event `f_c` and refits Ω and `t*`. Both stages are written out.
@@ -148,15 +161,17 @@ ordered by the stage they block.
 
 | | Gap | Evidence | Blocks |
 |---|---|---|---|
-| **G1** | **The three-band SNR gate is not applied.** `[snr] assert_bandwidths` and `bands` exist in `SnrConfig` and load from the study file (`specmod config show` lists them), but nothing in `src/specmod` reads either. `SpectrumPair.compare` rejects them as arguments. A study file that turns on the paper's selection criterion silently gets none. | `grep -rn assert_bandwidths src/specmod` finds only its definition | Stage 1 |
-| **G2** | **`[windows]` and the study file's `[acquire]` are not read.** No code consumes `config.windows`, so `s_velocity = 3.4` and `noise_shift = 0.5` take effect only where a script passes them. The study file's `[acquire] channels` (`HH?, BH?, EN?`) also disagrees with `datasets/magna_2020.toml` (`HH*, BH*, HN*, EN*`). | `grep -rn "config\.windows" src/specmod` finds nothing | Stage 1 (the script works around it); a `specmod run` later |
+| G1 | **The three-band SNR gate is applied.** **Closed by #61**, together with the `band_snr_method` choice. | — | Stage 1 |
+| G2 | **The windowing functions read `[windows]`**, including the new `arrival_distance`. **Closed by #61**, which also makes `load_config` refuse any setting no code reads and removes the study file's unread `[acquire]` table. | — | Stage 1 |
 | **G3** | **Acquisition is one event per config.** `specmod.acquire.fetch` takes a single `[event]`. 2,103 events need a catalogue-driven loop that generates per-event specs, retries, skips events whose `manifest.json` already verifies, and writes the inventory once instead of once per event. | `EventSpec` holds one event | Stage 3 |
 | **G4** | **No batch runner with checkpoints.** A per-event driver that runs preprocessing and fitting, writes outputs atomically, records failures, and resumes. See [Chunking and resuming](#chunking-and-resuming). | — | Stage 2 (pilot) |
 | **G5** | **Comparison against Table S2.** It joins on (event, network.station, channel) and reports per-row differences and selection overlap. It belongs in `studies/magna_2020/`, not in the package. | — | Stage 1 |
-| **G6** | **Mw inputs.** The paper used a non-parametric G(R)/site inversion that is not in SpecMod. `spreading.Tabulated` can take a published G(R) as data, but `station_moments` applies no site terms. `MediumConstants` is a single scalar set, while the paper used Herrmann *et al.* (2011) Western-US values **at each source depth**. The paper's constants map directly: `reference_distance_m = 1000`, `free_surface = 2`, `radiation_pattern = 0.55`. | `magnitude.py` | Stage 4 |
-| G7 | Optional: **the 0.1.1 environment** (ObsPy 1.2.0, SciPy 1.4.1, NumPy 1.18, pandas 1.0.0, mtspec with gfortran; published). The repository has no Dockerfile. | — | Stage 5 |
+| **G6** | **Mw inputs.** The supplement publishes G(R) at its distance nodes (Table S3) and the station corrections S_j (Table S4), so both can come in as data. `spreading.Tabulated` takes G(R) directly, interpolated against hypocentral distance as Equation 2 does. `station_moments` has no term for S_j and needs one. `MediumConstants` is a single scalar set, while the paper takes V_S and ρ from Herrmann *et al.* (2011) **at each source depth**, which needs a depth lookup. The other constants map directly: `reference_distance_m = 1000`, `free_surface = 2`, `radiation_pattern = 0.55`. | `magnitude.py` | Stage 4 |
+| **G9** | **The event Mw is a median.** The paper takes the median of station Mw and reports its standard deviation and standard error. `event_magnitude` takes the mean after rejecting stations beyond 2.5 standard deviations (Holt 2019). It needs a median option, and both uncertainties. | `magnitude.event_magnitude` | Stage 4 |
+| G7 | Optional: **the 0.1.1 environment** (ObsPy 1.2.0, SciPy 1.4.1, NumPy 1.18, pandas 1.0.0, Matplotlib 3.2.1 from Data and Resources; mtspec with gfortran). The repository has no Dockerfile. | — | Stage 5 |
+| G8 | Optional: **the non-parametric G(R) inversion**, to reproduce Tables S3 and S4 and Figures 3–5 rather than read them. The manuscript specifies it: 18 nodes evenly spaced in log distance over 10–400 km, plus nodes at 5.5, 8 and 1 km; an iterative least-squares solve with Lagrange multipliers for ten constraints, which tie the nine MT moments and set the station corrections to sum to zero; first- and second-derivative smoothing with SF = 1.35, taken from an L-curve over 20 values from 0.01 to 5.00. The data selection is: stations with Ω from at least five events; events with at least three stations spanning a fifth of 4.5–400 km, one of them UU.ASU4, UU.ASU5 or UU.NOQ. That gives 10,700 observations, 541 events and 88 stations. | — | Not needed for stages 1–4 |
 
-G1 and G6 change what SpecMod computes, so each needs its own tests and a
+G6 and G9 change what SpecMod computes, so each needs its own tests and a
 changelog entry. G3–G5 are orchestration; build them as scripts under
 `studies/magna_2020/` first, and move anything general into the package once
 it has run once.
@@ -165,7 +180,7 @@ it has run once.
 
 Each stage has a gate: the next stage starts only when this one passes, or
 when its misses are explained one by one. The tolerances are proposals, and
-they are agreed **before** the stage runs (open question 13). Choosing them
+they are agreed **before** the stage runs (open question 11). Choosing them
 afterwards is how a reproduction gets tuned to its answer.
 
 | Stage | Scope | Passes when (proposed) |
@@ -174,7 +189,7 @@ afterwards is how a reproduction gets tuned to its answer.
 | 1. Figure 2 | Mainshock, US.DUG transverse | Passes the SNR gate. \|Δlog₁₀Ω\| ≤ 0.05 (≈ 0.03 in Mw), `f_c` within 10%, `t*` within 10%, all against that row of Table S2. Overlays Figure 2 by eye. |
 | 2. Pilot | 20–40 spectra: mainshock plus 3–4 aftershocks of ML ~1–4; broadband stations spread evenly in log distance over 4.5–400 km, US.DUG and one near-source station included (REFACTOR_PLAN §5.2.6) | ≥ 90% of rows within stage-1 tolerances, and every miss explained. Same pass/fail verdict on the SNR gate for every row. Fetch time, per-event disk and runtime measured. |
 | 3. Full catalogue | All 2,103 events | Selected-pair count within 2% of Table S2's. Overlap of the (event, channel) sets ≥ 0.95 (intersection over union). Median \|Δlog₁₀Ω\| ≤ 0.02, 95th percentile ≤ 0.10. No trend of Δ with distance or magnitude (slope consistent with zero). |
-| 4. Mw | Every event with ≥ 3 stations, once G6 is in | \|ΔMw\| ≤ 0.1 against the published spectral Mw for each Table S1 event. Median \|ΔMw\| ≤ 0.05 over the catalogue. |
+| 4. Mw | Every event with ≥ 3 stations, once G6 and G9 are in, with G(R) and S_j from Tables S3 and S4 | \|ΔMw\| ≤ 0.1 against Table S7's Mw,direct for each Table S1 event. Median \|ΔMw\| ≤ 0.05 over Table S7's 635 events. Figures 12 and 13 redrawn from the result. |
 | 5. Legacy re-run (only if stage 1 or 2 misses) | Pilot set under 0.1.1 at commit `453c77c` | Separates what the misses are due to: parameters, code version, or environment. The free variable to search first is noise rotation (off, `rotate`, `boost`), and only after a miss (study file note). |
 
 Run stage 1 with the study file exactly as committed. Its UNVERIFIED values
@@ -303,41 +318,43 @@ about **0.6 GB peak per worker**. Workers = min(cores − 1, free RAM in GB ÷ 1
 
 ## Open questions
 
-1. **Which figures and tables are in scope** beyond Figure 2, Table S1 and
-   Table S2. The repository transcribes only those three.
-2. **Table S2 as a file**: where it is, its columns and units, whether Ω is from
+1. **The supplement as files.** Tables S2, S3, S4 and S7 are what stages 1–4
+   compare against or read. Where are they, in what format?
+2. **Table S2's columns**: its columns and units, whether Ω is from
    stage 1 or stage 2, and which identifiers join it to SpecMod's rows (event
    id, `NET.STA.LOC.CHA`).
-3. **The event list.** Is the list of 2,103 UUSS events available as a file, or
-   is it to be rebuilt from ComCat (`uu` ids, 2020-03-18 to 2020-04-30, inside
-   400 km)? A ComCat query may not return the same set.
+3. **The event list.** The manuscript names the UUSS Magna sequence catalogue
+   (quake.utah.edu) as its source. Is the version used then still available,
+   or is the list to be rebuilt from ComCat? A ComCat query may not return the
+   same 2,103 events.
 4. **Locations.** Were distances computed from UUSS relocations or from the
    ComCat solutions? Hypocentral distance at the nearest stations depends on
    it.
-5. **What the counts mean.** 96,169 waveforms against 11,226 Ω is about 46 traces
-   but only 5.3 Ω per event. Which rule turned one into the other: the SNR
-   gate, the event-level selection, or the G(R) inversion's requirement that an
-   event span a fifth of the distance range?
-6. **The fit band**: fixed at 0.6–35 Hz, or taken from each trace's SNR?
-7. **0.1.1's fit bounds and initial guess.** The near-bound rule of `pass_fitting`
+5. **What the counts mean.** The manuscript says the 11,226 Ω were "generated
+   by fitting 96,169 waveforms". That is about 46 traces but 5.3 Ω per event.
+   If the 96,169 count every fitted trace, the three-band gate or the stage-2
+   requirements removed the rest. Which rule was it? The G(R) inversion's own
+   selection is separate: it then used 10,700 of the 11,226.
+6. **0.1.1's fit bounds and initial guess.** The near-bound rule of `pass_fitting`
    (0.8.0) can drop stations that 0.1.1 kept.
-8. **The study file's UNVERIFIED values**, if anyone remembers them: noise
+7. **The study file's UNVERIFIED values**, if anyone remembers them: noise
    rotation, adaptive weighting, log-bin edges, `resolution_floor`.
-9. **Gaps in records**: whether a trace with a gap inside its windows was
+8. **Gaps in records**: whether a trace with a gap inside its windows was
    dropped, merged, or filled.
-10. **Co-sited instruments**: which one was used where a broadband sits beside a
+9. **Co-sited instruments**: which one was used where a broadband sits beside a
     strong-motion sensor, especially near the source where broadbands clip.
-11. **`pre_filt`** for the response correction.
-12. **Which distance timed the arrivals**, epicentral or hypocentral.
-13. **Tolerances**: accept, tighten or replace the proposed gates before stage 1
+10. **The response band.** The manuscript converts each trace "for the
+    frequency range specified by that station's response file". Was that band
+    taken from each response's stage gains, a fixed fraction of Nyquist, or
+    something else?
+11. **Tolerances**: accept, tighten or replace the proposed gates before stage 1
     runs.
-14. **Mw inputs**: are the inverted G(R) and site terms available as tables, and
-    which Herrmann *et al.* (2011) values were used at what depths? Without them
-    stage 4 cannot run.
-15. **Stage 5**: is the 0.1.1 legacy re-run wanted? On Windows it needs Docker
+12. **The source-depth medium**: which Herrmann *et al.* (2011) Western-US
+    layer values were used, and was each event's depth from the UUSS solution?
+13. **Stage 5**: is the 0.1.1 legacy re-run wanted? On Windows it needs Docker
     Desktop or WSL 2.
-16. **The workstation**: cores, RAM, free space on the data drive, and network
+14. **The workstation**: cores, RAM, free space on the data drive, and network
     bandwidth. These set the worker counts and decide whether to fetch
     horizontals only.
-17. **The vertical component**: keep it in the archive, as
+15. **The vertical component**: keep it in the archive, as
     `datasets/magna_2020.toml` does, at about +45 GB, or fetch horizontals only?
