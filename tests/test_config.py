@@ -12,6 +12,7 @@ import pytest
 
 import specmod
 from specmod import config
+from specmod.acquire import read_config
 from specmod.config import (
     Config,
     SmoothingConfig,
@@ -75,13 +76,15 @@ def test_time_bandwidth_is_reachable() -> None:
 
 
 def test_layers_apply_in_precedence_order(isolated: Path, monkeypatch) -> None:
-    (isolated / "specmod.toml").write_text("[snr]\ntolerance = 4.0\nmin_points = 7\n")
+    (isolated / "specmod.toml").write_text(
+        "[snr]\ntolerance = 4.0\nmax_nyquist_fraction = 0.7\n"
+    )
     (isolated / "specmod.local.toml").write_text("[snr]\ntolerance = 5.0\n")
-    monkeypatch.setenv("SPECMOD_SNR__MIN_POINTS", "9")
+    monkeypatch.setenv("SPECMOD_SNR__MAX_NYQUIST_FRACTION", "0.9")
 
     resolved = load_config(isolated)
     assert resolved.config.snr.tolerance == 5.0  # local beats project
-    assert resolved.config.snr.min_points == 9  # env beats both
+    assert resolved.config.snr.max_nyquist_fraction == 0.9  # env beats both
     assert resolved.config.snr.bands == SnrConfig().bands  # untouched -> default
 
 
@@ -198,6 +201,7 @@ def test_magna_study_config_matches_the_published_workflow() -> None:
         use_env=False,
     ).config
     assert cfg.windows.s_velocity == 3.4  # Pechmann et al. 2007
+    assert cfg.windows.arrival_distance == "rhyp"  # arrivals timed hypocentrally
     assert cfg.windows.p_velocity == 5.9
     assert cfg.windows.s_start_ratio == 0.8  # window opens at 80% of Pg-Sg
     assert cfg.windows.s_length == 20.0
@@ -209,7 +213,9 @@ def test_magna_study_config_matches_the_published_workflow() -> None:
     assert cfg.model.source == "brune"
     assert cfg.model.motion == "velocity"
     assert cfg.fitting.method == "powell"
-    assert cfg.acquire.max_radius_km == 400.0
+    # The acquisition half lives in the file `specmod fetch` reads.
+    fetched = read_config(STUDIES.parent / "datasets" / "magna_2020.toml")
+    assert fetched.stations.max_radius_km == 400.0
     # Pinned in the file, not inherited: the package default is now False.
     assert cfg.transform.adaptive is True
 

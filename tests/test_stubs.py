@@ -136,6 +136,7 @@ def test_every_declared_class_and_method_exists(stub: str, module: str) -> None:
         ("__init__.pyi", "obspy"),
         ("geodetics/__init__.pyi", "obspy.geodetics"),
         ("signal/konnoohmachismoothing.pyi", "obspy.signal.konnoohmachismoothing"),
+        ("signal/rotate.pyi", "obspy.signal.rotate"),
     ],
 )
 def test_every_declared_function_exists_with_the_same_parameters(

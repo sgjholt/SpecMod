@@ -1,0 +1,46 @@
+# Magna, Utah, 2020 — every event in a catalogue, for the reproduction run.
+#
+# A template for `specmod fetch-catalogue`: the data centre, stations and
+# window below apply to each event, and each event's hypocentre comes from its
+# row of the catalogue, not from a data centre. For Magna that catalogue holds
+# the UUSS locations the paper used:
+#
+#     specmod fetch-catalogue datasets/magna_2020_catalogue.toml \
+#         studies/magna_2020/reference/CombinedCatalogFinal.csv -o D:\magna\events
+#
+# CombinedCatalogFinal.csv is the 635 events that received an Mw, which is the
+# set every comparison needs. Rerunning the command resumes: events already
+# fetched and unchanged are skipped. `--limit 5` makes a pilot.
+#
+# `datasets/magna_2020.toml` is the single-event archive config for the
+# mainshock, and keeps all three components.
+
+name = "magna_2020"
+data_centre = "IRIS"
+
+[stations]
+network = "UU,IW,US,IE,N4,NN,RE"
+station = "*"
+location = "*"
+# Horizontals only. The paper reads the transverse, its Pg and Sg come from
+# group velocities rather than picks, and preprocess.to_radial_transverse
+# rotates 1/2 sensors by their inventory azimuths, so no step needs the
+# vertical. Broadband and strong motion both, kept unranked as in the
+# single-event config: the choice between co-sited instruments is made at
+# processing time.
+channel = "HHN,HHE,HH1,HH2,BHN,BHE,BH1,BH2,HNN,HNE,HN1,HN2,ENN,ENE,EN1,EN2"
+max_radius_km = 400.0
+
+[window]
+before_origin_s = 60.0
+after_origin_s = 300.0
+
+# The defaults of specmod.acquire.CatalogueColumns name CombinedCatalogFinal's
+# columns. Stated here so a different catalogue knows what to change.
+[catalogue]
+origin = "origin_time[UTC]"
+latitude = "origin_lat[deg]"
+longitude = "origin_lon[deg]"
+depth_km = "dep[km]"
+magnitude = "catmag"
+magnitude_type = "magtype"

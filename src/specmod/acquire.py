@@ -26,6 +26,7 @@ import.
 
 from __future__ import annotations
 
+import csv
 import fnmatch
 import hashlib
 import itertools
@@ -35,17 +36,21 @@ import warnings
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from . import __version__
 from .datasets import Event, EventDirectory, path_name
 
 __all__ = [
     "AcquisitionConfig",
+    "CatalogueColumns",
+    "CatalogueFetch",
     "EventSpec",
     "StationSpec",
     "WindowSpec",
     "fetch",
+    "fetch_catalogue",
+    "read_catalogue",
     "read_config",
     "verify",
 ]
@@ -644,3 +649,208 @@ def verify(out: str | Path) -> list[str]:
         elif _sha256(path) != digest:
             problems.append(f"changed: {name}")
     return problems
+
+
+# ------------------------------------------------------------ whole catalogues
+
+
+@dataclass(frozen=True)
+class CatalogueColumns:
+    """Which columns of a catalogue CSV hold the hypocentre.
+
+    The defaults name the columns of the Magna paper's catalogue
+    (``CombinedCatalogFinal.csv``), whose origins are the UUSS locations. A
+    different catalogue says its own names in the template's ``[catalogue]``
+    table. The magnitude columns are optional: ``None``, or an empty string in
+    TOML, which has no null, reads none.
+    """
+
+    origin: str = "origin_time[UTC]"
+    latitude: str = "origin_lat[deg]"
+    longitude: str = "origin_lon[deg]"
+    depth_km: str = "dep[km]"
+    magnitude: str | None = "catmag"
+    magnitude_type: str | None = "magtype"
+
+
+def read_catalogue(
+    path: str | Path, columns: CatalogueColumns | None = None
+) -> list[EventSpec]:
+    """One explicit :class:`EventSpec` per row of a catalogue CSV.
+
+    The hypocentre is taken as the catalogue gives it and never resolved
+    against a data centre, so a study's own locations — the UUSS relocations,
+    for Magna — are the ones the distances are computed from. Two rows with
+    the same origin are refused, since they would write one event directory.
+    """
+    cols = columns if columns is not None else CatalogueColumns()
+    # `utf-8-sig` for a spreadsheet's byte-order mark; `newline=""` so the csv
+    # module reads Windows line endings itself.
+    with Path(path).open(encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        header = set(reader.fieldnames or ())
+        required = (cols.origin, cols.latitude, cols.longitude, cols.depth_km)
+        missing = [c for c in required if c not in header]
+        if missing:
+            raise ValueError(
+                f"{path}: no column {missing} in the catalogue. It has "
+                f"{sorted(header)}; name the right ones in [catalogue]."
+            )
+        events: list[EventSpec] = []
+        seen: set[str] = set()
+        for line, row in enumerate(reader, start=2):
+            origin = row[cols.origin].strip()
+            if origin in seen:
+                raise ValueError(f"{path}:{line}: origin {origin} appears twice")
+            seen.add(origin)
+            magnitude = _optional(row, cols.magnitude)
+            events.append(
+                EventSpec(
+                    origin=origin,
+                    latitude=float(row[cols.latitude]),
+                    longitude=float(row[cols.longitude]),
+                    depth_km=float(row[cols.depth_km]),
+                    catalogue_magnitude=None if magnitude is None else float(magnitude),
+                    catalogue_magnitude_type=_optional(row, cols.magnitude_type),
+                )
+            )
+    return events
+
+
+def _optional(row: dict[str, str], column: str | None) -> str | None:
+    if not column:
+        return None
+    value = (row.get(column) or "").strip()
+    return value or None
+
+
+@dataclass(frozen=True)
+class CatalogueFetch:
+    """What :func:`fetch_catalogue` did with one event."""
+
+    origin: str
+    status: Literal["fetched", "skipped", "failed"]
+    #: The directory the event's manifest is written to.
+    out: str
+    detail: str = ""
+
+
+#: Name of the report :func:`fetch_catalogue` keeps beside the events.
+CATALOGUE_REPORT = "catalogue_fetch.json"
+
+
+def fetch_catalogue(
+    template: str | Path,
+    catalogue: str | Path,
+    out: str | Path,
+    *,
+    client: Any = None,
+    limit: int | None = None,
+) -> list[CatalogueFetch]:
+    """Fetch every event in a catalogue, resuming where an earlier run stopped.
+
+    ``template`` is an acquisition config with no ``[event]`` table: its data
+    centre, stations and window apply to every event, and an optional
+    ``[catalogue]`` table names the catalogue's columns
+    (:class:`CatalogueColumns`). Each event's hypocentre comes from its row of
+    ``catalogue``, not from a data centre.
+
+    Each event is fetched with :func:`fetch` into ``out/<path_name(origin)>``,
+    which holds its ``manifest.json`` and its event directory. An event whose
+    manifest is there and passes :func:`verify` is skipped, so running this
+    again resumes after an interruption, and an event whose files have changed
+    is fetched again. A failure is recorded and the run continues.
+    ``out/catalogue_fetch.json`` is rewritten after every event with what
+    happened to each, so a long run can be watched and a stopped one read.
+
+    ``limit`` fetches only the first so many events, for a pilot.
+    """
+    text = Path(template).read_text()
+    data = tomllib.loads(text)
+    if "event" in data:
+        raise ValueError(
+            f"{template}: a catalogue template takes its events from the "
+            f"catalogue, so it must not have an [event] table"
+        )
+    columns = CatalogueColumns(**data.pop("catalogue", {}))
+    events = read_catalogue(catalogue, columns)
+    if limit is not None:
+        events = events[:limit]
+
+    root = Path(out)
+    root.mkdir(parents=True, exist_ok=True)
+    results: list[CatalogueFetch] = []
+    for spec in events:
+        assert spec.origin is not None  # read_catalogue sets every field
+        target = root / path_name(spec.origin)
+        if (target / "manifest.json").is_file() and not verify(target):
+            results.append(
+                CatalogueFetch(spec.origin, "skipped", str(target), "already fetched")
+            )
+        else:
+            config = AcquisitionConfig.from_dict(
+                {
+                    **data,
+                    "name": f"{data.get('name', 'catalogue')}/{target.name}",
+                    "event": _event_table(spec),
+                },
+                source_toml=text + _event_toml(spec, catalogue),
+            )
+            try:
+                manifest = fetch(config, out=target, client=client)
+            except Exception as error:  # recorded, and the run goes on
+                results.append(
+                    CatalogueFetch(
+                        spec.origin,
+                        "failed",
+                        str(target),
+                        f"{type(error).__name__}: {error}",
+                    )
+                )
+            else:
+                channels = len(manifest["resolved"]["channels"])
+                results.append(
+                    CatalogueFetch(
+                        spec.origin, "fetched", str(target), f"{channels} channels"
+                    )
+                )
+        _write_report(root, catalogue, results)
+    return results
+
+
+def _event_table(spec: EventSpec) -> dict[str, Any]:
+    fields_ = {
+        "origin": spec.origin,
+        "latitude": spec.latitude,
+        "longitude": spec.longitude,
+        "depth_km": spec.depth_km,
+        "catalogue_magnitude": spec.catalogue_magnitude,
+        "catalogue_magnitude_type": spec.catalogue_magnitude_type,
+    }
+    return {k: v for k, v in fields_.items() if v is not None}
+
+
+def _event_toml(spec: EventSpec, catalogue: str | Path) -> str:
+    """The event as a TOML table, so each manifest's config is the whole recipe."""
+    lines = ["", f"# [event] from the catalogue {Path(catalogue).name}", "[event]"]
+    for key, value in _event_table(spec).items():
+        rendered = json.dumps(value) if isinstance(value, str) else repr(value)
+        lines.append(f"{key} = {rendered}")
+    return "\n".join(lines) + "\n"
+
+
+def _write_report(
+    root: Path, catalogue: str | Path, results: list[CatalogueFetch]
+) -> None:
+    counts = {
+        s: sum(r.status == s for r in results) for s in ("fetched", "skipped", "failed")
+    }
+    report = {
+        "catalogue": str(catalogue),
+        "updated_at": datetime.now(UTC).isoformat(),
+        "counts": counts,
+        "events": [r.__dict__ for r in results],
+    }
+    temporary = root / (CATALOGUE_REPORT + ".tmp")
+    temporary.write_text(json.dumps(report, indent=1) + "\n")
+    temporary.replace(root / CATALOGUE_REPORT)

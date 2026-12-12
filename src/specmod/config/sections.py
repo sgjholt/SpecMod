@@ -12,10 +12,13 @@ values used for the published Magna run. Those live in
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import MISSING, dataclass, field, fields, is_dataclass
+from types import MappingProxyType
 from typing import Any, Literal, Self
 
 __all__ = [
+    "UNREAD",
     "AcquireConfig",
     "Config",
     "FittingConfig",
@@ -25,6 +28,7 @@ __all__ = [
     "TransformConfig",
     "VizConfig",
     "WindowsConfig",
+    "unread_reason",
 ]
 
 
@@ -66,6 +70,19 @@ class WindowsConfig:
     #: run used s=3.4; 2.9 is the shipped default and is kept as such.
     p_velocity: float = 5.9
     s_velocity: float = 2.9
+
+    #: The distance theoretical arrivals are timed over: ``"repi"`` or
+    #: ``"rhyp"``, both set by :func:`specmod.preprocess.with_distance`. Its own
+    #: setting rather than ``[geometry] distance_measure``, which weights the
+    #: event fit and corrects for spreading: one study can time arrivals
+    #: epicentrally and weight hypocentrally, and changing one must not move
+    #: the other.
+    arrival_distance: Literal["repi", "rhyp"] = "repi"
+
+    #: Which rotated horizontal :func:`specmod.preprocess.to_radial_transverse`
+    #: keeps: ``"T"`` (transverse), ``"R"`` (radial) or ``"RT"`` (both). SH on
+    #: the transverse is what the S-wave methods here are built for.
+    component: Literal["R", "T", "RT"] = "T"
 
     #: Used when an S pick is missing: s_time = p_time + emergency_ratio * (p - o).
     emergency_ratio: float = 1.7
@@ -199,10 +216,18 @@ class SnrConfig:
     tolerance: float = 3.0
     min_points: int = 10
 
-    #: Require SNR above ``tolerance`` in every band. The published Magna run
-    #: used this as its selection criterion; it ships disabled.
+    #: Reject a pair unless its SNR is at least ``tolerance`` in every one of
+    #: ``bands``, measured as a ratio of mean unbinned amplitudes
+    #: (:func:`specmod.core.collection.band_snr`). The published Magna run used
+    #: this as its selection criterion; it ships disabled.
     assert_bandwidths: bool = False
     bands: tuple[tuple[float, float], ...] = ((2.0, 4.0), (4.0, 6.0), (6.0, 8.0))
+    #: How the gate measures the ratio in each band. ``"unbinned"`` divides the
+    #: mean unbinned amplitudes, as 0.1.1 did. ``"binned"`` divides the means
+    #: of the smoothed spectra the band search uses. The two can differ where
+    #: a band edge falls inside a log bin: by up to 19% in one band on the PNR
+    #: windows, without changing which pairs pass there.
+    band_snr_method: Literal["unbinned", "binned"] = "unbinned"
 
     #: Scale noise amplitude by sqrt(len(signal)/len(noise)) when the noise
     #: window is shorter than the signal window.
@@ -405,6 +430,58 @@ class Config:
                     f.default_factory(), data[f.name], f.name
                 )
         return cls(**kwargs)
+
+
+#: Settings that exist in :class:`Config` but that no code reads, with why.
+#:
+#: A key here is accepted by the schema, shown by ``specmod config show`` and
+#: written by ``specmod config freeze``, and changes nothing. That is how
+#: ``[snr] assert_bandwidths`` came to be set in the Magna study file while the
+#: run it described applied no such gate. So :func:`~specmod.config.load_config`
+#: refuses any layer that sets one of these to a value other than its default,
+#: naming the key and the reason. A key left at its default is allowed, because
+#: a frozen configuration lists every key and changes nothing by doing so.
+#:
+#: An entry is either ``"section"``, for every key in it, or
+#: ``"section.key"``. ``tests/test_config_consumed.py`` reads the package's
+#: source and fails if a key here is read somewhere, or if a key is read
+#: nowhere and is not here — so wiring a setting means deleting its entry, and
+#: adding one means wiring it or declaring it.
+UNREAD: Mapping[str, str] = MappingProxyType(
+    {
+        "acquire": (
+            "specmod.acquire reads its own file (datasets/*.toml, "
+            "AcquisitionConfig), not this section"
+        ),
+        "windows.pad_seconds": (
+            "preprocess.padded takes pad_len directly, and its default (1 s) "
+            "is not this one (0 s), so wiring it would move results"
+        ),
+        "windows.pad_value": "preprocess.padded takes pad_val directly",
+        "transform.wavelet": (
+            "Morlet is the only wavelet, and the CWT estimator takes no "
+            "wavelet argument"
+        ),
+        "transform.welch_segment_length": (
+            "the Welch estimator's parameter is segment_length, so this name "
+            "reaches no estimator"
+        ),
+        "snr.min_points": "no band selector takes a minimum number of points",
+        "snr.interpolate_noise": (
+            "SpectrumPair.compare always interpolates the noise onto the "
+            "signal's frequencies; there is no switch"
+        ),
+        "snr.rotation_increment": (
+            "neither noise model takes an increment; SpectrumPair.compare "
+            "records rotation_inc and uses none of it"
+        ),
+    }
+)
+
+
+def unread_reason(section: str, key: str) -> str | None:
+    """Why ``[section] key`` is read by nothing, or ``None`` if something reads it."""
+    return UNREAD.get(f"{section}.{key}", UNREAD.get(section))
 
 
 def _build_section(default: Any, values: dict[str, Any], section: str) -> Any:
