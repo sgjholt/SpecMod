@@ -15,7 +15,7 @@ from typing import Any, TypeVar
 import click
 
 from . import __version__
-from .acquire import fetch, verify
+from .acquire import fetch, fetch_catalogue, verify
 from .config import load_config
 from .config.provenance import Provenance
 from .config.serialize import to_toml
@@ -134,6 +134,47 @@ def fetch_command(config_file: str, out: str, verify_only: bool) -> None:
         f"{manifest['name']}: {len(channels)} channels from "
         f"{manifest['data_centre']} -> {out}"
     )
+
+
+@main.command("fetch-catalogue")
+@click.argument("template", type=click.Path(exists=True, dir_okay=False))
+@click.argument("catalogue", type=click.Path(exists=True, dir_okay=False))
+@click.option(
+    "-o",
+    "--out",
+    required=True,
+    type=click.Path(file_okay=False),
+    help="Directory to write one event directory per catalogue row into.",
+)
+@click.option(
+    "--limit",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Fetch only the first N events, for a pilot.",
+)
+def fetch_catalogue_command(
+    template: str, catalogue: str, out: str, limit: int | None
+) -> None:
+    """Fetch every event in a catalogue CSV, resuming an interrupted run.
+
+    TEMPLATE is an acquisition config without an [event] table; each event's
+    hypocentre comes from its row of CATALOGUE. Events already fetched and
+    unchanged are skipped, and failures are recorded in
+    OUT/catalogue_fetch.json without stopping the run. Exits 1 if any failed.
+    """
+    results = fetch_catalogue(template, catalogue, out, limit=limit)
+    counts = {
+        s: sum(r.status == s for r in results) for s in ("fetched", "skipped", "failed")
+    }
+    for result in results:
+        if result.status == "failed":
+            click.echo(f"{result.origin}: {result.detail}", err=True)
+    click.echo(
+        f"{catalogue}: {counts['fetched']} fetched, {counts['skipped']} already "
+        f"there, {counts['failed']} failed -> {out}"
+    )
+    if counts["failed"]:
+        raise SystemExit(1)
 
 
 @main.command("migrate-names")
