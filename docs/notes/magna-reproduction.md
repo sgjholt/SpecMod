@@ -23,8 +23,8 @@ Where the paper or the data cannot settle something, it is listed under
 
 | Target | Paper item | SpecMod route | Status |
 |---|---|---|---|
-| One spectrum and its fit, US.DUG (broadband, **40 Hz**), mainshock | **Figure 2** | `spectrum_set_from_streams`, then `fit_event` | Runnable with #61 and #63; the comparison needs the Ω database's row |
-| Per-trace Ω, `f_c`, `t*` | **Table S2** (11,226 Ω, published) | the same, over every event, by `studies/magna_2020/process.py` | Runnable with #61–#65; G5, the comparison, needs the Ω database |
+| One spectrum and its fit, US.DUG (broadband, **40 Hz**), mainshock | **Figure 2** | `spectrum_set_from_streams`, then `fit_event` | Runnable with #61; the comparison needs the Ω database's row |
+| Per-trace Ω, `f_c`, `t*` | **Table S2** (11,226 Ω, published) | the same, over every event, by `studies/magna_2020/process.py` | Runnable with #61, #62, #64 and #65; G5, the comparison, needs the Ω database |
 | Fit band per trace: the SNR > 3 bandwidth, mostly 0.6–35 Hz | Figure 2 caption, **Figure S1** | `[snr]` band selection | Built |
 | Spectrum selection: which (event, channel) pairs pass | Implied by Table S2's rows | `[snr]` three-band gate | **G1**, closed by #61 |
 | Two-stage fit: event `f_c` as the inverse-hypocentral-distance-weighted mean, then a refit | Method section | `specmod.staged.fit_event`, `[geometry] distance_measure = "rhyp"` | Built |
@@ -101,7 +101,7 @@ transverse, and Pg and Sg come from group velocities, not picks, so no step
 reads the vertical. `datasets/magna_2020.toml` fetches all three components
 as an archive choice. The run's template, `datasets/magna_2020_catalogue.toml`
 (#64), asks for the N, E, 1 and 2 channels of HH, BH, HN and EN instead, and
-#63's rotation needs no vertical even for 1/2 sensors (step 4).
+#61's rotation needs no vertical even for 1/2 sensors (step 4).
 
 Budget **150 GB free** on the data drive for the horizontals-only fetch. The
 pilot (stage 2 below) measures the real per-event size, and that figure
@@ -170,7 +170,7 @@ steps marked **G2** must be passed by hand.
    `NE->RT` alone takes N and E at their channel codes and assumes they point
    at 0° and 90°, and ObsPy's `rotate("->ZNE", inventory=...)`, which corrects
    that, takes only complete three-component sets. So the run uses
-   `specmod.preprocess.to_radial_transverse` (#63) instead, which rotates each
+   `specmod.preprocess.to_radial_transverse` (#61) instead, which rotates each
    station's two horizontals by their inventory azimuths and keeps
    `[windows] component`. It equals ObsPy's `NE->RT` on the shipped event's 14
    stations, and its tests cover 1/2 sensors, a misoriented N and a
@@ -222,13 +222,13 @@ ordered by the stage they block.
 | G6 | **Mw inputs.** **The code is closed by #62**: `Tabulated.from_log10` reads G(R) as published, `station_moments(station_corrections=...)` applies S_j (a `"COY/UT01"` key reaches both stations), and `LayeredMedium.at(depth_km)` gives the constants at a source depth. **The Herrmann *et al.* (2011) values are still needed** (open question 11). The supplement publishes G(R) at its distance nodes (Table S3) and the station corrections S_j (Table S4), so both can come in as data. `spreading.Tabulated` takes G(R) directly, interpolated against hypocentral distance as Equation 2 does. `station_moments` has no term for S_j and needs one. `MediumConstants` is a single scalar set, while the paper takes V_S and ρ from the Western-US model of Herrmann *et al.* (2011) **at each source depth**, which needs a depth lookup. Neither version tabulates the values, so they come from the model itself. The other constants map directly: `reference_distance_m = 1000`, `free_surface = 2`, `radiation_pattern = 0.55`. | `magnitude.py` | Stage 4 |
 | G9 | **The event Mw is a median.** **Closed by #62**: `event_magnitude(statistic="median", outlier_sigma=0, min_stations=1, station_corrections=...)`, with `std` (`ddof=1`, as pandas computes it) and `std_err` on every result, both `nan` from one station, as the catalogue reports them. The paper takes the median of station Mw and reports its standard deviation and standard error; `CombinedCatalogFinal.csv` carries all of them, and the count. `event_magnitude` takes the mean after rejecting stations beyond 2.5 standard deviations (Holt 2019). It needs a median option, both uncertainties, and a path with no station corrections, to compare against the `nsc_` columns. | `magnitude.event_magnitude` | Stage 4 |
 | G7 | Optional: **the 0.1.1 environment** (ObsPy 1.2.0, SciPy 1.4.1, NumPy 1.18, pandas 1.0.0, Matplotlib 3.2.1 from Data and Resources; mtspec with gfortran). The repository has no Dockerfile. | — | Stage 5 |
-| G10 | **Rotation to radial and transverse.** **Closed by #63**: `preprocess.to_radial_transverse` rotates each station's two horizontals by their inventory azimuths, so 1/2-labelled and misoriented sensors need no vertical, and keeps `[windows] component`, which the Magna study pins to `"T"`. On the shipped event it equals ObsPy's `NE->RT` on all 14 stations. The fetch is horizontals only. | — | Stage 1 |
+| G10 | **Rotation to radial and transverse.** **Closed by #61**, which took in #63: `preprocess.to_radial_transverse` rotates each station's two horizontals by their inventory azimuths, so 1/2-labelled and misoriented sensors need no vertical, and keeps `[windows] component`, which the Magna study pins to `"T"`. On the shipped event it equals ObsPy's `NE->RT` on all 14 stations. The fetch is horizontals only. | — | Stage 1 |
 | G8 | Optional: **the non-parametric G(R) inversion**, to reproduce Tables S3 and S4 and Figures 3–5 rather than read them. The manuscript and `NODECODES.out` specify it: 18 nodes in all, 15 evenly spaced in log distance over 10–400 km plus nodes at 1, 5.5 and 8 km; an iterative least-squares solve with Lagrange multipliers for ten constraints, which tie nine log₁₀ M0 to the Pang *et al.* (2020) moment tensors and set the station corrections to sum to zero; first- and second-derivative smoothing with SF = 1.35, taken from an L-curve over 20 values from 0.01 to 5.00. The data selection is: stations with Ω from at least five events; events with at least three stations spanning a fifth of 4.5–400 km, one of them UU.ASU4, UU.ASU5 or UU.NOQ. The manuscript reports 10,700 observations, 541 events and 88 stations; `EVCODES.out` lists 551 events. The published G(R) and S_j are committed, so a rebuilt inversion has a target. | — | Not needed for stages 1–4 |
 
 G5 stays open: it compares against the Ω database, which is not in hand (open
-question 1). G7 and G8 are optional and not built. Everything else is in a PR,
-#61 to #65. #63 and #65 are stacked on #61, so they merge in the order 61, 63,
-65; #62 and #64 are independent of them.
+question 1). G7 and G8 are optional and not built. Everything else is in four
+PRs: #61, #62, #64 and #65. #65 is stacked on #61, so #61 merges first; #62
+and #64 are independent of both. #63 was combined into #61.
 
 ## Run stages
 
@@ -259,7 +259,7 @@ These commands exist today:
 # Once. uv 0.13.7 is the version CI pins.
 git clone https://github.com/sgjholt/SpecMod.git D:\src\SpecMod
 cd D:\src\SpecMod
-git checkout <a tag that contains #61-#65>
+git checkout <a tag that contains #61, #62, #64 and #65>
 uv venv --python 3.11
 uv pip install -e ".[io,dev]"
 uv run pytest -m "not dataset" -q                  # stage 0
