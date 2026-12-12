@@ -1,11 +1,67 @@
 # Upgrading
 
-Seven moves are documented here. Most readers porting code want `0.2` to
+Eight moves are documented here. Most readers porting code want `0.2` to
 `0.3`, which renamed ten functions in `specmod.preprocess` and changed what
 they do with the stream they are given. Four of the moves above it rename
 nothing: they change what a setting does, which one is the default, or which
 fits pass, so the break is in the numbers rather than in the call. `0.6` to
 `0.7` renames files on disk, and comes with a command that does it for you.
+The newest makes settings that used to do nothing take effect, and refuses
+the ones that still do nothing.
+
+## From 0.8 to the next release
+
+**Nothing moves unless a configuration sets one of the settings below.** With
+no study file or `specmod.toml`, every result is the same as in 0.8.
+
+**`[snr] assert_bandwidths` is applied.** With it on, a pair is rejected
+unless its signal-to-noise ratio is at least `[snr] tolerance` in every band
+of `[snr] bands`. Before, the setting was accepted and did nothing. The ratio
+in each band is the mean unbinned signal amplitude over the mean unbinned
+noise amplitude, as 0.1.1 measured it, and each pair's
+`meta["required_band_snr"]` and `meta["failed_bands"]` record the result. A
+configuration that turned it on, such as `studies/magna_2020_paper.toml`, now
+selects fewer pairs. Outside configuration, pass `require_bands=[(2, 4), ...]`
+to `SpectrumPair.compare`.
+
+**The windowing functions read `[windows]`.** Each argument left unset comes
+from the configuration:
+
+| Function | Arguments | Settings |
+|---|---|---|
+| `with_theoretical_picks` | `p`, `s` | `p_velocity`, `s_velocity` |
+| `with_picks` | `emergency_ratio` | `emergency_ratio` |
+| `s_window` | `rafp`, `tafs`, `time_after`, `sta_shift`, `refine_window`, `refine_percentiles` | `s_start_ratio`, `s_length`, `s_length_mode`, `station_shifts`, `refine`, `refine_percentiles` |
+| `p_window` | `bf`, `tafp`, `time_after`, `sta_shift`, `refine_percentiles` | `p_before`, `p_length`, `p_length_mode`, `station_shifts`, `refine_percentiles` |
+| `get_noise_p` | `bshift` | `noise_shift` |
+| `get_noise_s` | `bf`, `bshift` | `noise_length`, `noise_shift` |
+
+The shipped settings equal the old literal defaults, so a call without a
+configuration cuts the same windows. A configuration that set any of these
+now changes the cut; the Magna study's `s_velocity = 3.4` and
+`noise_shift = 0.5` are the cases that matter. `refine_percentiles` is a new
+argument of `s_window` and `p_window`, and before it no caller could change
+the percentiles.
+
+**A setting that no code reads is refused.** `load_config`, `config.using`
+and `specmod config show` raise `ValueError` when a file, the environment or
+an argument sets one of the settings in `specmod.config.sections.UNREAD` to a
+value other than its default. The message names each one, the layer that set
+it, and why nothing reads it. Setting one to its default is still accepted,
+which keeps `specmod config freeze` output loadable.
+
+| Setting | Why nothing reads it |
+|---|---|
+| all of `[acquire]` | `specmod fetch` reads `datasets/*.toml`, not this section |
+| `[windows] pad_seconds`, `pad_value` | `padded` takes its arguments directly |
+| `[transform] wavelet` | Morlet is the only wavelet |
+| `[transform] welch_segment_length` | the Welch estimator's parameter is `segment_length` |
+| `[snr] min_points`, `interpolate_noise`, `rotation_increment` | nothing takes them |
+
+To migrate, delete these keys from your configuration. Acquisition settings
+belong in the file you pass to `specmod fetch`. The Magna study file's
+`[acquire]` table was removed for this reason; `datasets/magna_2020.toml`
+holds the same request.
 
 ## From 0.7 to 0.8
 

@@ -12,10 +12,13 @@ values used for the published Magna run. Those live in
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import MISSING, dataclass, field, fields, is_dataclass
+from types import MappingProxyType
 from typing import Any, Literal, Self
 
 __all__ = [
+    "UNREAD",
     "AcquireConfig",
     "Config",
     "FittingConfig",
@@ -25,6 +28,7 @@ __all__ = [
     "TransformConfig",
     "VizConfig",
     "WindowsConfig",
+    "unread_reason",
 ]
 
 
@@ -199,8 +203,10 @@ class SnrConfig:
     tolerance: float = 3.0
     min_points: int = 10
 
-    #: Require SNR above ``tolerance`` in every band. The published Magna run
-    #: used this as its selection criterion; it ships disabled.
+    #: Reject a pair unless its SNR is at least ``tolerance`` in every one of
+    #: ``bands``, measured as a ratio of mean unbinned amplitudes
+    #: (:func:`specmod.core.collection.band_snr`). The published Magna run used
+    #: this as its selection criterion; it ships disabled.
     assert_bandwidths: bool = False
     bands: tuple[tuple[float, float], ...] = ((2.0, 4.0), (4.0, 6.0), (6.0, 8.0))
 
@@ -405,6 +411,58 @@ class Config:
                     f.default_factory(), data[f.name], f.name
                 )
         return cls(**kwargs)
+
+
+#: Settings that exist in :class:`Config` but that no code reads, with why.
+#:
+#: A key here is accepted by the schema, shown by ``specmod config show`` and
+#: written by ``specmod config freeze``, and changes nothing. That is how
+#: ``[snr] assert_bandwidths`` came to be set in the Magna study file while the
+#: run it described applied no such gate. So :func:`~specmod.config.load_config`
+#: refuses any layer that sets one of these to a value other than its default,
+#: naming the key and the reason. A key left at its default is allowed, because
+#: a frozen configuration lists every key and changes nothing by doing so.
+#:
+#: An entry is either ``"section"``, for every key in it, or
+#: ``"section.key"``. ``tests/test_config_consumed.py`` reads the package's
+#: source and fails if a key here is read somewhere, or if a key is read
+#: nowhere and is not here — so wiring a setting means deleting its entry, and
+#: adding one means wiring it or declaring it.
+UNREAD: Mapping[str, str] = MappingProxyType(
+    {
+        "acquire": (
+            "specmod.acquire reads its own file (datasets/*.toml, "
+            "AcquisitionConfig), not this section"
+        ),
+        "windows.pad_seconds": (
+            "preprocess.padded takes pad_len directly, and its default (1 s) "
+            "is not this one (0 s), so wiring it would move results"
+        ),
+        "windows.pad_value": "preprocess.padded takes pad_val directly",
+        "transform.wavelet": (
+            "Morlet is the only wavelet, and the CWT estimator takes no "
+            "wavelet argument"
+        ),
+        "transform.welch_segment_length": (
+            "the Welch estimator's parameter is segment_length, so this name "
+            "reaches no estimator"
+        ),
+        "snr.min_points": "no band selector takes a minimum number of points",
+        "snr.interpolate_noise": (
+            "SpectrumPair.compare always interpolates the noise onto the "
+            "signal's frequencies; there is no switch"
+        ),
+        "snr.rotation_increment": (
+            "neither noise model takes an increment; SpectrumPair.compare "
+            "records rotation_inc and uses none of it"
+        ),
+    }
+)
+
+
+def unread_reason(section: str, key: str) -> str | None:
+    """Why ``[section] key`` is read by nothing, or ``None`` if something reads it."""
+    return UNREAD.get(f"{section}.{key}", UNREAD.get(section))
 
 
 def _build_section(default: Any, values: dict[str, Any], section: str) -> Any:

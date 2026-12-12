@@ -42,6 +42,7 @@ __all__ = [
     "FittableView",
     "SpectrumPair",
     "SpectrumSet",
+    "band_snr",
     "find_bandwidth",
     "interpolate_onto",
     "log_bin",
@@ -195,6 +196,33 @@ def interpolate_onto(
     return np.interp(target_freq, freq, amp)
 
 
+def band_snr(
+    freq: NDArray[np.float64],
+    signal_amp: NDArray[np.float64],
+    noise_amp: NDArray[np.float64],
+    low: float,
+    high: float,
+) -> float:
+    """Signal-to-noise ratio in one band, as the published Magna gate measured it.
+
+    The ratio of the **mean unbinned** signal amplitude to the mean unbinned
+    noise amplitude over ``low <= f < high``, both on the signal's frequency
+    axis. This is ``Spectral.__assert_bandwidths_test`` from 0.1.1, the code
+    the paper ran: a ratio of means, not the mean of the binned ratio
+    :attr:`SpectrumPair.snr` holds. The two can disagree where a band edge
+    cuts through a log bin, so a gate built on the binned ratio would not
+    reproduce the paper's selection.
+
+    The noise is expected as :meth:`SpectrumPair.compare` leaves it: rescaled
+    for its length, interpolated onto ``freq`` and rotated. ``nan`` when no
+    frequency falls in the band, which a caller should treat as a failure.
+    """
+    in_band = (freq >= low) & (freq < high)
+    if not np.any(in_band):
+        return float("nan")
+    return float(np.mean(signal_amp[in_band]) / np.mean(noise_amp[in_band]))
+
+
 def find_bandwidth(
     freq: NDArray[np.float64],
     snr: NDArray[np.float64],
@@ -318,6 +346,7 @@ class SpectrumPair:
         rotation_inc: float = 0.05,
         rotation_space: tuple[float, float] = (0.001, 1.001),
         smoother: Any = None,
+        require_bands: Sequence[Sequence[float]] | None = None,
         meta: Mapping[str, Any] | None = None,
     ) -> SpectrumPair:
         """Pair the two and select the band.
@@ -337,6 +366,16 @@ class SpectrumPair:
         above. Anything else is a :mod:`specmod.smoothing` smoother, which
         keeps the frequency axis rather than replacing it with bin centres, so
         ``snr`` is then as long as the spectrum.
+
+        ``require_bands`` is a selection gate on top of the band search: a
+        list of ``(low, high)`` bands in Hz, each of which must show a ratio
+        of at least ``threshold``, or the pair is rejected (``band`` is
+        ``None``). It is the published Magna criterion, and
+        ``[snr] assert_bandwidths`` with ``[snr] bands`` turns it on in the
+        configuration. See :func:`band_snr` for how the ratio in each band is
+        measured. Every required band and its ratio are recorded in
+        ``meta["required_band_snr"]``, and the ones that failed in
+        ``meta["failed_bands"]``.
         """
         floor = max(_resolution_floor(signal), _resolution_floor(noise))
 
@@ -409,6 +448,26 @@ class SpectrumPair:
         if band is not None and max_nyquist_fraction is not None:
             band = cap_to_nyquist(band, signal.sampling_rate, max_nyquist_fraction)
 
+        # Last, because it is a verdict on the pair rather than a step in
+        # choosing its band: a pair that fails it is rejected whatever band the
+        # selector found, and one that passes keeps that band unchanged.
+        required = (
+            [(float(low), float(high)) for low, high in require_bands]
+            if require_bands
+            else []
+        )
+        gate: list[list[float]] = []
+        failed: list[list[float]] = []
+        for low, high in required:
+            ratio = band_snr(signal.freq, signal.amp, noise_amp, low, high)
+            gate.append([low, high, ratio])
+            # NaN, from a band with no frequencies in it, fails: a band the
+            # record cannot show is not a band it shows signal in.
+            if not ratio >= threshold:
+                failed.append([low, high])
+        if failed:
+            band = None
+
         aligned_noise = Spectrum(
             freq=signal.freq,
             amp=noise_amp,
@@ -438,7 +497,11 @@ class SpectrumPair:
             "rotation_inc": rotation_inc,
             "rotation_space": rotation_space,
             "smoother": _strategy_record(smoother),
+            "require_bands": [[low, high] for low, high in required] or None,
         }
+        if required:
+            recorded["required_band_snr"] = gate
+            recorded["failed_bands"] = failed
         # A band the ratio did not choose is marked as such, so a stored result
         # — or one read back a year later — still distinguishes a measurement
         # from an assertion. `passes` cannot make that distinction and was

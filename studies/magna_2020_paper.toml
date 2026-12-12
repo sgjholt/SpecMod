@@ -26,21 +26,11 @@
 # get tuned to fit an expected outcome.
 
 
-[acquire]
-client = "IRIS"
-origin_time = "2020-03-18T13:09:31"
-latitude = 40.751
-longitude = -112.078
-depth_km = 11.9
-magnitude = 5.7
-# 88 stations: UU (73), IW (5), US (4), IE (3), N4/NN/RE (1 each).
-networks = ["UU", "IW", "US", "IE", "N4", "NN", "RE"]
-channels = ["HH?", "BH?", "EN?"]
-max_radius_km = 400.0
-seconds_before = 60.0
-seconds_after = 300.0
-# Store raw counts and the response so response removal stays under test.
-remove_response = false
+# The acquisition half of the workflow — the event, the 88 stations within
+# 400 km, the channels and the 60 s / 300 s window — is
+# datasets/magna_2020.toml, which is the file `specmod fetch` reads. It is not
+# repeated here: a processing configuration has no [acquire] setting that any
+# code reads, and load_config refuses one.
 
 
 [windows]

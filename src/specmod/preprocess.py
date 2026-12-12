@@ -31,6 +31,7 @@ import obspy
 from scipy.integrate import cumulative_trapezoid
 
 from . import picks as pk
+from .config import load_config
 
 if TYPE_CHECKING:  # pragma: no cover
     from collections.abc import Iterable, Mapping, Sequence
@@ -208,7 +209,7 @@ def read_picks(
 def with_picks(
     st: Stream,
     source: str | PathLike[str],
-    emergency_ratio: float = 1.7,
+    emergency_ratio: float | None = None,
     *,
     format: str | None = None,
     event_id: str | None = None,
@@ -232,6 +233,8 @@ def with_picks(
     A trace whose P pick has no matching S gets one extrapolated at
     ``p + (p - otime) * emergency_ratio``, unless that would place S before P,
     in which case ``s_time`` is left unset and a warning is issued.
+    ``emergency_ratio`` defaults to ``[windows] emergency_ratio`` (1.7 as
+    shipped).
 
     Pass ``report=[]`` to receive the :class:`~specmod.picks.Resolution`.
 
@@ -239,6 +242,8 @@ def with_picks(
     ``p_time`` — filtering those out is the caller's decision, and the
     pipeline's idiom for "unusable" is a trace without one.
     """
+    if emergency_ratio is None:
+        emergency_ratio = load_config().config.windows.emergency_ratio
     out = st.copy()
     picks = pk.resolve(
         pk.select_event(pk.read(source, format=format), event_id=event_id),
@@ -285,16 +290,21 @@ def with_picks(
 def with_theoretical_picks(
     st: Stream,
     otime: UTCDateTime,
-    p: float = 5.9,
-    s: float = 2.9,
+    p: float | None = None,
+    s: float | None = None,
     dmetric: str = "repi",
 ) -> Stream:
     """A copy of ``st`` with P and S arrivals from average velocities [km/s].
 
-    For use where there are no real picks. ``dmetric`` names the distance the
-    travel time is computed over — ``"repi"`` or ``"rhyp"``, in kilometres —
-    which :func:`with_distance` must have set already.
+    For use where there are no real picks. ``p`` and ``s`` default to
+    ``[windows] p_velocity`` and ``s_velocity`` (5.9 and 2.9 as shipped).
+    ``dmetric`` names the distance the travel time is computed over —
+    ``"repi"`` or ``"rhyp"``, in kilometres — which :func:`with_distance` must
+    have set already. No configuration setting chooses it.
     """
+    windows = load_config().config.windows
+    p = windows.p_velocity if p is None else p
+    s = windows.s_velocity if s is None else s
     out = st.copy()
     for tr in out:
         rel_p = tr.stats[dmetric] / p
@@ -367,11 +377,12 @@ def get_sta_shift(sta: str, sta_shift: Mapping[str, float] | None) -> float:
 
 def p_window(
     st: Stream,
-    bf: float = 0,
-    tafp: float = 0.8,
-    time_after: str = "relative_time",
+    bf: float | None = None,
+    tafp: float | None = None,
+    time_after: str | None = None,
     sta_shift: Mapping[str, float] | None = None,
     refine_window: bool = False,
+    refine_percentiles: Sequence[float] | None = None,
 ) -> Stream:
     """The P-wave window of every trace in ``st``, as a new stream.
 
@@ -386,12 +397,25 @@ def p_window(
     ``sta_shift``
         per-station timing corrections in seconds, e.g. ``{"STA": 0.5}``.
     ``refine_window``
-        narrow the window to the 1st-99th percentile of cumulative squared
-        amplitude — see :func:`signal_intensity`.
+        narrow the window to the ``refine_percentiles`` of cumulative squared
+        amplitude — see :func:`signal_intensity`. Off unless asked for, which
+        ``[windows] refine`` does not change: that setting is the S window's.
+
+    ``bf``, ``tafp``, ``time_after``, ``sta_shift`` and ``refine_percentiles``
+    default to ``[windows] p_before``, ``p_length``, ``p_length_mode``,
+    ``station_shifts`` and ``refine_percentiles``.
 
     Requires ``p_time`` and ``s_time``, which :func:`with_picks` or
     :func:`with_theoretical_picks` set.
     """
+    windows = load_config().config.windows
+    bf = windows.p_before if bf is None else bf
+    tafp = windows.p_length if tafp is None else tafp
+    time_after = windows.p_length_mode if time_after is None else time_after
+    sta_shift = (windows.station_shifts or None) if sta_shift is None else sta_shift
+    pctls = (
+        windows.refine_percentiles if refine_percentiles is None else refine_percentiles
+    )
 
     _check_time_after(time_after)
 
@@ -414,7 +438,7 @@ def p_window(
         tr.trim(p_start, p_end)
 
         if refine_window:
-            rw_start, rw_end = signal_intensity(tr)
+            rw_start, rw_end = signal_intensity(tr, pctls)
 
             p_end = p_start + rw_end
             p_start = p_start + rw_start
@@ -428,11 +452,12 @@ def p_window(
 
 def s_window(
     st: Stream,
-    rafp: float = 0.8,
-    tafs: float = 20,
-    time_after: str = "absolute_time",
+    rafp: float | None = None,
+    tafs: float | None = None,
+    time_after: str | None = None,
     sta_shift: Mapping[str, float] | None = None,
-    refine_window: bool = True,
+    refine_window: bool | None = None,
+    refine_percentiles: Sequence[float] | None = None,
 ) -> Stream:
     """The S-wave window of every trace in ``st``, as a new stream.
 
@@ -446,12 +471,27 @@ def s_window(
     ``sta_shift``
         per-station timing corrections in seconds.
     ``refine_window``
-        narrow the window to the 1st-99th percentile of cumulative squared
-        amplitude — see :func:`signal_intensity`. On by default here, off in
+        narrow the window to the ``refine_percentiles`` of cumulative squared
+        amplitude — see :func:`signal_intensity`. On as shipped here, off in
         :func:`p_window`.
+
+    Each argument left as ``None`` comes from ``[windows]``: ``s_start_ratio``,
+    ``s_length``, ``s_length_mode``, ``station_shifts``, ``refine`` and
+    ``refine_percentiles``. As shipped those are 0.8, 20 s, absolute time, no
+    shifts, refined, and the 1st-99th percentiles.
 
     Requires ``p_time`` and ``s_time``. Modified by Pungky Suroyo.
     """
+    windows = load_config().config.windows
+    rafp = windows.s_start_ratio if rafp is None else rafp
+    tafs = windows.s_length if tafs is None else tafs
+    time_after = windows.s_length_mode if time_after is None else time_after
+    sta_shift = (windows.station_shifts or None) if sta_shift is None else sta_shift
+    refine_window = windows.refine if refine_window is None else refine_window
+    pctls = (
+        windows.refine_percentiles if refine_percentiles is None else refine_percentiles
+    )
+
     _check_time_after(time_after)
 
     out = st.copy()
@@ -471,7 +511,7 @@ def s_window(
         tr.trim(p_end, s_end)
 
         if refine_window:
-            rw_start, rw_end = signal_intensity(tr)
+            rw_start, rw_end = signal_intensity(tr, pctls)
 
             s_end = p_end + rw_end
             p_end = p_end + rw_start
@@ -561,13 +601,16 @@ def normalise(x: NDArray[np.floating[Any]], space: Sequence[float] = (0, 1)) -> 
     return np.interp(x, [x.min(), x.max()], space)
 
 
-def get_noise_p(st: Stream, sig: Stream, bshift: float = 0.2) -> Stream:
+def get_noise_p(st: Stream, sig: Stream, bshift: float | None = None) -> Stream:
     """A noise window per trace, ending ``bshift`` s before the P arrival.
 
-    Each window is as long as the matching trace in ``sig``, so signal and
-    noise are compared over the same duration. ``st`` should be the stream the
-    signal was cut *from*, not the cut signal itself.
+    ``bshift`` defaults to ``[windows] noise_shift`` (0.2 s as shipped). Each
+    window is as long as the matching trace in ``sig``, so signal and noise are
+    compared over the same duration. ``st`` should be the stream the signal was
+    cut *from*, not the cut signal itself.
     """
+    if bshift is None:
+        bshift = load_config().config.windows.noise_shift
     stc = st.copy()
     # `strict=True`: the two streams are paired by position, so a signal
     # stream of a different length is not a shorter result but a wrong one.
@@ -585,14 +628,21 @@ def get_noise_p(st: Stream, sig: Stream, bshift: float = 0.2) -> Stream:
 
 
 def get_noise_s(
-    st: Stream, bf: float = 1, bshift: float = 0.2, sig: Stream | None = None
+    st: Stream,
+    bf: float | None = None,
+    bshift: float | None = None,
+    sig: Stream | None = None,
 ) -> Stream:
     """A noise window per trace, ending ``bshift`` s before the P arrival.
 
     ``bf`` seconds long, or as long as the matching trace in ``sig`` when one
     is given. The two streams are then paired by position and must be the same
-    length, as in :func:`get_noise_p`.
+    length, as in :func:`get_noise_p`. ``bf`` and ``bshift`` default to
+    ``[windows] noise_length`` and ``noise_shift`` (1 s and 0.2 s as shipped).
     """
+    windows = load_config().config.windows
+    bf = windows.noise_length if bf is None else bf
+    bshift = windows.noise_shift if bshift is None else bshift
     stc = st.copy()
     # `strict=True`, for the reason given in `get_noise_p`: a signal stream of
     # a different length would cut each noise window to another trace's.
