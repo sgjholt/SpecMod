@@ -205,18 +205,17 @@ class TestTheMeasurementIsAChoice:
     def test_they_can_disagree_about_a_pair(self) -> None:
         unbinned = self._spiked("unbinned")
         binned = self._spiked("binned")
-        assert unbinned.meta["required_band_snr"][0][2] < 3.0 < (
-            binned.meta["required_band_snr"][0][2]
-        )
+        unbinned_ratio = unbinned.meta["required_band_snr"][0][2]
+        binned_ratio = binned.meta["required_band_snr"][0][2]
+        assert unbinned_ratio < 3.0 < binned_ratio
         assert not unbinned.passes
         assert binned.passes
 
     def test_the_choice_is_recorded_and_replayed(self) -> None:
         binned = self._spiked("binned")
         assert binned.meta[SpectrumPair.SETTINGS_KEY]["band_snr_method"] == "binned"
-        assert binned.to_motion("displacement").meta[SpectrumPair.SETTINGS_KEY][
-            "band_snr_method"
-        ] == ("binned")
+        replayed = binned.to_motion("displacement").meta[SpectrumPair.SETTINGS_KEY]
+        assert replayed["band_snr_method"] == "binned"
 
     def test_an_unknown_method_is_refused(self) -> None:
         signal, noise = _pair_inputs()
