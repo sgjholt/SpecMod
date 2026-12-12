@@ -7,10 +7,11 @@ itself is meant for a Windows workstation, because the full dataset is too
 large for a cloud session. Nothing here has been fetched or run against Magna
 data yet. Every number is labelled as one of three kinds:
 
-- **published**: it comes from the paper. The manuscript (third revision,
-  `...SRL3`) has been read against this plan, and
+- **published**: it comes from the paper. Two manuscript versions have been
+  read against this plan: the third revision (`...SRL3`) and the revised
+  submission (`SRL-D-20-00320_R1`). Where they differ, the version is named.
   [`studies/magna_2020_paper.toml`](https://github.com/sgjholt/SpecMod/blob/main/studies/magna_2020_paper.toml)
-  transcribes its workflow;
+  transcribes the workflow;
 - **measured**: it was measured in the repository, with the place stated;
 - **estimate**: it is arithmetic on the other two, to be replaced by a pilot
   measurement.
@@ -32,6 +33,15 @@ Where the paper or the data cannot settle something, it is listed under
 | The nine MT-constrained events, Mw 3.40–5.54 | **Table S1** | Reference values | — |
 | Throughput: 96,169 waveforms in ~4 h on one core (published) | Performance claim | Measured during the run | Recorded, not pass/fail |
 
+**Supplement names differ between versions.** This plan uses the SRL3 names.
+The files themselves have not been supplied yet (open question 1).
+
+| Item | SRL3 | R1 |
+|---|---|---|
+| The Ω database, 11,226 rows | Table S2 | `DSMDatabase.csv`, which the text still cites as Table S3 |
+| G(R) at 18 hypocentral-distance nodes from 1 to 400 km, with standard errors | Table S3 | Table S3 (main-text Table 1 in the version before) |
+| Station corrections S_j with standard errors, elevation, V_S30 and instrument type (BB or SM) | Table S4 | Table S4 (main-text Table 2 in the version before) |
+
 Out of scope, because SpecMod does not do them: the coda-calibration Mw
 (Figures 7–11, Tables S5 and S6, from the Coda Calibration Tool), the ML and
 MC values, and the moment-tensor inversions behind Table S1. Those come in as
@@ -45,7 +55,7 @@ need the coda catalogue as input.
 | Events | 2,103 UUSS-located, 2020-03-18 to 2020-04-30, ML 0.7 to Mw 5.7 | published |
 | Catalogue | 763 events with a preferred ML (0.20–4.19) and 1,311 with a preferred MC (−0.56–4.17), from the UUSS Magna sequence catalogue | published |
 | Stations | 88 within 400 km: UU 73 (42 broadband at 100 Hz, 2 of them also at 40 Hz; 31 strong motion at 100 Hz), and 15 other broadband (6 at 100 Hz, 9 at 40 Hz) from IE 3, IW 5, N4 1, NN 1, RE 1, US 4 | published |
-| Source | IRIS/EarthScope FDSN; event ids from USGS ComCat (`uu60363602` is the mainshock) | published, `datasets/magna_2020.toml` |
+| Source | IRIS/EarthScope FDSN for waveforms and metadata. The events were "detected and located by UUSS", and Data and Resources cites the UUSS Magna sequence catalogue, so distances use the UUSS locations. ComCat ids such as `uu60363602` (the mainshock) are only a way to request the data | published, `datasets/magna_2020.toml` |
 | Window per channel | 60 s before origin to 300 s after: 36,000 samples at 100 Hz | config |
 | Channels per event | ~507 for 88 stations, when HH, BH, HN and EN are all fetched | measured in a live fetch, REFACTOR_PLAN §5.2.1 |
 | Format | miniSEED (raw counts) plus StationXML with responses, plus QuakeML for the event | `specmod.acquire` |
@@ -111,17 +121,19 @@ merged every step reads its values from the study file; without it, the
 steps marked **G2** must be passed by hand.
 
 1. **Read** `waveforms\*` and the inventory. Drop any trace with a gap inside
-   its signal or noise window. How 0.1.1 handled gaps is open question 8.
+   its signal or noise window. How 0.1.1 handled gaps is open question 7.
 2. **Choose an instrument at co-sited stations** (HH or BH beside HN or EN).
-   The paper uses both broadband and strong-motion stations, but its rule for a
-   station that has both is not transcribed (open question 9). Until it is
-   answered, keep both and record the instrument in each row.
+   The paper uses both broadband and strong-motion stations. R1 states one
+   case: where COY and UT01 share a site, UT01 (broadband) is preferred. It
+   gives no general rule (open question 8), so apply that one and, elsewhere,
+   keep both and record the instrument in each row.
 3. **Correct the response to ground velocity.** `demean`, `taper`, then
    `remove_response(inventory, output="VEL", pre_filt=...)`. The manuscript says
    each trace is converted "for the frequency range specified by that
    station's response file", so the pre-filter follows each response's usable
-   band rather than one fixed band. How that band was read off the response is
-   open question 10.
+   band rather than one fixed band. SRL3 and R1 use the same words and neither
+   names a pre-filter. How that band was read off the response is open
+   question 9.
 4. **Rotate to the transverse.** First `Stream.rotate("->ZNE", inventory=inv)`,
    which handles 1/2-oriented sensors. Then set `back_azimuth` with
    `specmod.preprocess.with_distance` and call `rotate("NE->RT")`. Keep T. This
@@ -166,10 +178,10 @@ ordered by the stage they block.
 | **G3** | **Acquisition is one event per config.** `specmod.acquire.fetch` takes a single `[event]`. 2,103 events need a catalogue-driven loop that generates per-event specs, retries, skips events whose `manifest.json` already verifies, and writes the inventory once instead of once per event. | `EventSpec` holds one event | Stage 3 |
 | **G4** | **No batch runner with checkpoints.** A per-event driver that runs preprocessing and fitting, writes outputs atomically, records failures, and resumes. See [Chunking and resuming](#chunking-and-resuming). | — | Stage 2 (pilot) |
 | **G5** | **Comparison against Table S2.** It joins on (event, network.station, channel) and reports per-row differences and selection overlap. It belongs in `studies/magna_2020/`, not in the package. | — | Stage 1 |
-| **G6** | **Mw inputs.** The supplement publishes G(R) at its distance nodes (Table S3) and the station corrections S_j (Table S4), so both can come in as data. `spreading.Tabulated` takes G(R) directly, interpolated against hypocentral distance as Equation 2 does. `station_moments` has no term for S_j and needs one. `MediumConstants` is a single scalar set, while the paper takes V_S and ρ from Herrmann *et al.* (2011) **at each source depth**, which needs a depth lookup. The other constants map directly: `reference_distance_m = 1000`, `free_surface = 2`, `radiation_pattern = 0.55`. | `magnitude.py` | Stage 4 |
+| **G6** | **Mw inputs.** The supplement publishes G(R) at its distance nodes (Table S3) and the station corrections S_j (Table S4), so both can come in as data. `spreading.Tabulated` takes G(R) directly, interpolated against hypocentral distance as Equation 2 does. `station_moments` has no term for S_j and needs one. `MediumConstants` is a single scalar set, while the paper takes V_S and ρ from the Western-US model of Herrmann *et al.* (2011) **at each source depth**, which needs a depth lookup. Neither version tabulates the values, so they come from the model itself. The other constants map directly: `reference_distance_m = 1000`, `free_surface = 2`, `radiation_pattern = 0.55`. | `magnitude.py` | Stage 4 |
 | **G9** | **The event Mw is a median.** The paper takes the median of station Mw and reports its standard deviation and standard error. `event_magnitude` takes the mean after rejecting stations beyond 2.5 standard deviations (Holt 2019). It needs a median option, and both uncertainties. | `magnitude.event_magnitude` | Stage 4 |
 | G7 | Optional: **the 0.1.1 environment** (ObsPy 1.2.0, SciPy 1.4.1, NumPy 1.18, pandas 1.0.0, Matplotlib 3.2.1 from Data and Resources; mtspec with gfortran). The repository has no Dockerfile. | — | Stage 5 |
-| G8 | Optional: **the non-parametric G(R) inversion**, to reproduce Tables S3 and S4 and Figures 3–5 rather than read them. The manuscript specifies it: 18 nodes evenly spaced in log distance over 10–400 km, plus nodes at 5.5, 8 and 1 km; an iterative least-squares solve with Lagrange multipliers for ten constraints, which tie the nine MT moments and set the station corrections to sum to zero; first- and second-derivative smoothing with SF = 1.35, taken from an L-curve over 20 values from 0.01 to 5.00. The data selection is: stations with Ω from at least five events; events with at least three stations spanning a fifth of 4.5–400 km, one of them UU.ASU4, UU.ASU5 or UU.NOQ. That gives 10,700 observations, 541 events and 88 stations. | — | Not needed for stages 1–4 |
+| G8 | Optional: **the non-parametric G(R) inversion**, to reproduce Tables S3 and S4 and Figures 3–5 rather than read them. The manuscript specifies it: 18 nodes evenly spaced in log distance over 10–400 km, plus nodes at 5.5, 8 and 1 km; an iterative least-squares solve with Lagrange multipliers for ten constraints, which tie nine log₁₀ M0 to the Pang *et al.* (2020) moment tensors and set the station corrections to sum to zero; first- and second-derivative smoothing with SF = 1.35, taken from an L-curve over 20 values from 0.01 to 5.00. The data selection is: stations with Ω from at least five events; events with at least three stations spanning a fifth of 4.5–400 km, one of them UU.ASU4, UU.ASU5 or UU.NOQ. That gives 10,700 observations, 541 events and 88 stations. | — | Not needed for stages 1–4 |
 
 G6 and G9 change what SpecMod computes, so each needs its own tests and a
 changelog entry. G3–G5 are orchestration; build them as scripts under
@@ -180,7 +192,7 @@ it has run once.
 
 Each stage has a gate: the next stage starts only when this one passes, or
 when its misses are explained one by one. The tolerances are proposals, and
-they are agreed **before** the stage runs (open question 11). Choosing them
+they are agreed **before** the stage runs (open question 10). Choosing them
 afterwards is how a reproduction gets tuned to its answer.
 
 | Stage | Scope | Passes when (proposed) |
@@ -318,43 +330,43 @@ about **0.6 GB peak per worker**. Workers = min(cores − 1, free RAM in GB ÷ 1
 
 ## Open questions
 
-1. **The supplement as files.** Tables S2, S3, S4 and S7 are what stages 1–4
-   compare against or read. Where are they, in what format?
-2. **Table S2's columns**: its columns and units, whether Ω is from
-   stage 1 or stage 2, and which identifiers join it to SpecMod's rows (event
-   id, `NET.STA.LOC.CHA`).
-3. **The event list.** The manuscript names the UUSS Magna sequence catalogue
-   (quake.utah.edu) as its source. Is the version used then still available,
-   or is the list to be rebuilt from ComCat? A ComCat query may not return the
-   same 2,103 events.
-4. **Locations.** Were distances computed from UUSS relocations or from the
-   ComCat solutions? Hypocentral distance at the nearest stations depends on
-   it.
-5. **What the counts mean.** The manuscript says the 11,226 Ω were "generated
-   by fitting 96,169 waveforms". That is about 46 traces but 5.3 Ω per event.
-   If the 96,169 count every fitted trace, the three-band gate or the stage-2
-   requirements removed the rest. Which rule was it? The G(R) inversion's own
-   selection is separate: it then used 10,700 of the 11,226.
-6. **0.1.1's fit bounds and initial guess.** The near-bound rule of `pass_fitting`
-   (0.8.0) can drop stations that 0.1.1 kept.
-7. **The study file's UNVERIFIED values**, if anyone remembers them: noise
+1. **The supplement files.** Neither version's tables are in hand. Stages 1–4
+   need the Ω database (SRL3 Table S2, R1 `DSMDatabase.csv`), G(R) and S_j
+   (Tables S3 and S4 in both), and the Mw catalogue (SRL3 Table S7).
+2. **The Ω database's columns**: units, whether Ω is from stage 1 or stage 2,
+   and which identifiers join it to SpecMod's rows (event id,
+   `NET.STA.LOC.CHA`).
+3. **The 2020 UUSS catalogue.** Both versions take events and locations from
+   UUSS. Is the catalogue as it stood then still available? UUSS may have
+   revised locations since, and the nearest stations' hypocentral distances
+   depend on them.
+4. **What the counts mean.** The 11,226 Ω were "generated by fitting 96,169
+   waveforms": about 46 traces but 5.3 Ω per event. R1 doesn't explain the
+   difference. If the 96,169 count every fitted trace, the three-band gate or
+   the stage-2 requirements removed the rest. Which was it? The G(R)
+   inversion's selection is separate: it then used 10,700 of the 11,226.
+5. **0.1.1's fit bounds and initial guess.** The near-bound rule of
+   `pass_fitting` (0.8.0) can drop stations that 0.1.1 kept.
+6. **The study file's UNVERIFIED values**, if anyone remembers them: noise
    rotation, adaptive weighting, log-bin edges, `resolution_floor`.
-8. **Gaps in records**: whether a trace with a gap inside its windows was
+7. **Gaps in records**: whether a trace with a gap inside its windows was
    dropped, merged, or filled.
-9. **Co-sited instruments**: which one was used where a broadband sits beside a
-    strong-motion sensor, especially near the source where broadbands clip.
-10. **The response band.** The manuscript converts each trace "for the
-    frequency range specified by that station's response file". Was that band
-    taken from each response's stage gains, a fixed fraction of Nyquist, or
-    something else?
-11. **Tolerances**: accept, tighten or replace the proposed gates before stage 1
+8. **Co-sited instruments.** R1 prefers UT01 (broadband) over COY where the two
+   share a site. Was "prefer the broadband" the rule everywhere, or a decision
+   for that site? Near the source, where broadbands clip, it matters.
+9. **The response band.** Both versions convert each trace "for the frequency
+   range specified by that station's response file" and name no pre-filter.
+   Was the band taken from each response's stage gains, a fixed fraction of
+   Nyquist, or something else?
+10. **Tolerances**: accept, tighten or replace the proposed gates before stage 1
     runs.
-12. **The source-depth medium**: which Herrmann *et al.* (2011) Western-US
-    layer values were used, and was each event's depth from the UUSS solution?
-13. **Stage 5**: is the 0.1.1 legacy re-run wanted? On Windows it needs Docker
+11. **The source-depth medium.** Neither version tabulates V_S and ρ. Which
+    version of the Herrmann *et al.* (2011) Western-US model, interpolated how
+    between layers, and at the UUSS depth of each event?
+12. **Stage 5**: is the 0.1.1 legacy re-run wanted? On Windows it needs Docker
     Desktop or WSL 2.
-14. **The workstation**: cores, RAM, free space on the data drive, and network
+13. **The workstation**: cores, RAM, free space on the data drive, and network
     bandwidth. These set the worker counts and decide whether to fetch
     horizontals only.
-15. **The vertical component**: keep it in the archive, as
+14. **The vertical component**: keep it in the archive, as
     `datasets/magna_2020.toml` does, at about +45 GB, or fetch horizontals only?
