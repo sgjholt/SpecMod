@@ -28,19 +28,39 @@ Where the paper or the data cannot settle something, it is listed under
 | Fit band per trace: the SNR > 3 bandwidth, mostly 0.6–35 Hz | Figure 2 caption, **Figure S1** | `[snr]` band selection | Built |
 | Spectrum selection: which (event, channel) pairs pass | Implied by Table S2's rows | `[snr]` three-band gate | **G1**, closed by #61 |
 | Two-stage fit: event `f_c` as the inverse-hypocentral-distance-weighted mean, then a refit | Method section | `specmod.staged.fit_event`, `[geometry] distance_measure = "rhyp"` | Built |
-| G(R) at 18 distance nodes and 88 station corrections | **Tables S3, S4**; **Figures 3–6** | Used as data (G6); recomputing them is G8 | Needs G6 |
-| Event Mw for 635 events: the **median** of station Mw, with its standard deviation and standard error | **Table S7**; **Figures 12, 13** | `specmod.magnitude.event_magnitude` | Needs G6 and G9 |
+| G(R) at 18 distance nodes and 88 station corrections | **Tables S3, S4**; **Figures 3–6**; `DistanceCorrection.csv`, `StationCorrections.csv` | Used as data (G6); recomputing them is G8 | Needs G6; the data is committed |
+| Event Mw for 635 events: the **median** of station Mw, with its count, standard deviation and standard error, with station corrections and without | **Table S7**; **Figures 12, 13**; `CombinedCatalogFinal.csv` | `specmod.magnitude.event_magnitude` | Needs G6 and G9; the target is committed |
 | The nine MT-constrained events, Mw 3.40–5.54 | **Table S1** | Reference values | — |
 | Throughput: 96,169 waveforms in ~4 h on one core (published) | Performance claim | Measured during the run | Recorded, not pass/fail |
 
 **Supplement names differ between versions.** This plan uses the SRL3 names.
-The files themselves have not been supplied yet (open question 1).
+Every item except the Ω database is now committed, byte for byte from the
+paper's working folder, under
+[`studies/magna_2020/reference/`](https://github.com/sgjholt/SpecMod/tree/main/studies/magna_2020/reference).
+Its README gives each file's provenance and hash, and
+`tests/test_magna_reference.py` pins them and the facts below.
 
-| Item | SRL3 | R1 |
-|---|---|---|
-| The Ω database, 11,226 rows | Table S2 | `DSMDatabase.csv`, which the text still cites as Table S3 |
-| G(R) at 18 hypocentral-distance nodes from 1 to 400 km, with standard errors | Table S3 | Table S3 (main-text Table 1 in the version before) |
-| Station corrections S_j with standard errors, elevation, V_S30 and instrument type (BB or SM) | Table S4 | Table S4 (main-text Table 2 in the version before) |
+| Item | SRL3 | R1 | Committed as |
+|---|---|---|---|
+| The Ω database, 11,226 rows | Table S2 | `DSMDatabase.csv`, which the text still cites as Table S3 | **Not found** in the working folder (open question 1) |
+| G(R) at 18 hypocentral-distance nodes from 1 to 400 km, with standard errors | Table S3 | Table S3 (main-text Table 1 in the version before) | `DistanceCorrection.csv`; `Metadata/DISTCORS.out` is the same values as the inversion wrote them |
+| Station corrections S_j with standard errors, elevation, V_S30 and instrument type (BB or SM) | Table S4 | Table S4 (main-text Table 2 in the version before) | `StationCorrections.csv`; `Metadata/STACORS.out` |
+| Event Mw: 635 events, the mean, median, count, standard deviation and standard error of station Mw, with station corrections (`mw_direct`) and without (`nsc_mw_direct`), plus both coda Mw | Table S7 | — | `CombinedCatalogFinal.csv` |
+| The inversion's index files: events, stations, nodes and the 20 smoothing factors | — | — | `Metadata/EVCODES.out`, `STACODES.out`, `NODECODES.out`, `SMOOTHINGPARS.out` |
+
+What the committed files settle, measured from them:
+
+- **The 11,226 Ω are the station values behind the 635 event Mw.**
+  `count_mw_direct` sums to exactly 11,226 over the catalogue.
+- **The event Mw is the median** (`median_mw_direct`), which confirms G9. The
+  mainshock's is 5.624 from 56 stations.
+- **Eleven events have fewer than three stations** (one has one, ten have
+  two). The catalogue does not apply the inversion's three-station rule, so
+  stage 4 compares every event, not only those with three.
+- **The inversion used 551 events**, all in the catalogue (`EVCODES.out`). The
+  manuscript says 541 (open question 15).
+- **COY and UT01 share one station correction**, and the row's instrument type
+  is SM, while R1 says UT01, the broadband, was preferred (open question 8).
 
 Out of scope, because SpecMod does not do them: the coda-calibration Mw
 (Figures 7–11, Tables S5 and S6, from the Coda Calibration Tool), the ML and
@@ -179,9 +199,9 @@ ordered by the stage they block.
 | **G4** | **No batch runner with checkpoints.** A per-event driver that runs preprocessing and fitting, writes outputs atomically, records failures, and resumes. See [Chunking and resuming](#chunking-and-resuming). | — | Stage 2 (pilot) |
 | **G5** | **Comparison against Table S2.** It joins on (event, network.station, channel) and reports per-row differences and selection overlap. It belongs in `studies/magna_2020/`, not in the package. | — | Stage 1 |
 | **G6** | **Mw inputs.** The supplement publishes G(R) at its distance nodes (Table S3) and the station corrections S_j (Table S4), so both can come in as data. `spreading.Tabulated` takes G(R) directly, interpolated against hypocentral distance as Equation 2 does. `station_moments` has no term for S_j and needs one. `MediumConstants` is a single scalar set, while the paper takes V_S and ρ from the Western-US model of Herrmann *et al.* (2011) **at each source depth**, which needs a depth lookup. Neither version tabulates the values, so they come from the model itself. The other constants map directly: `reference_distance_m = 1000`, `free_surface = 2`, `radiation_pattern = 0.55`. | `magnitude.py` | Stage 4 |
-| **G9** | **The event Mw is a median.** The paper takes the median of station Mw and reports its standard deviation and standard error. `event_magnitude` takes the mean after rejecting stations beyond 2.5 standard deviations (Holt 2019). It needs a median option, and both uncertainties. | `magnitude.event_magnitude` | Stage 4 |
+| **G9** | **The event Mw is a median.** The paper takes the median of station Mw and reports its standard deviation and standard error; `CombinedCatalogFinal.csv` carries all of them, and the count. `event_magnitude` takes the mean after rejecting stations beyond 2.5 standard deviations (Holt 2019). It needs a median option, both uncertainties, and a path with no station corrections, to compare against the `nsc_` columns. | `magnitude.event_magnitude` | Stage 4 |
 | G7 | Optional: **the 0.1.1 environment** (ObsPy 1.2.0, SciPy 1.4.1, NumPy 1.18, pandas 1.0.0, Matplotlib 3.2.1 from Data and Resources; mtspec with gfortran). The repository has no Dockerfile. | — | Stage 5 |
-| G8 | Optional: **the non-parametric G(R) inversion**, to reproduce Tables S3 and S4 and Figures 3–5 rather than read them. The manuscript specifies it: 18 nodes evenly spaced in log distance over 10–400 km, plus nodes at 5.5, 8 and 1 km; an iterative least-squares solve with Lagrange multipliers for ten constraints, which tie nine log₁₀ M0 to the Pang *et al.* (2020) moment tensors and set the station corrections to sum to zero; first- and second-derivative smoothing with SF = 1.35, taken from an L-curve over 20 values from 0.01 to 5.00. The data selection is: stations with Ω from at least five events; events with at least three stations spanning a fifth of 4.5–400 km, one of them UU.ASU4, UU.ASU5 or UU.NOQ. That gives 10,700 observations, 541 events and 88 stations. | — | Not needed for stages 1–4 |
+| G8 | Optional: **the non-parametric G(R) inversion**, to reproduce Tables S3 and S4 and Figures 3–5 rather than read them. The manuscript and `NODECODES.out` specify it: 18 nodes in all, 15 evenly spaced in log distance over 10–400 km plus nodes at 1, 5.5 and 8 km; an iterative least-squares solve with Lagrange multipliers for ten constraints, which tie nine log₁₀ M0 to the Pang *et al.* (2020) moment tensors and set the station corrections to sum to zero; first- and second-derivative smoothing with SF = 1.35, taken from an L-curve over 20 values from 0.01 to 5.00. The data selection is: stations with Ω from at least five events; events with at least three stations spanning a fifth of 4.5–400 km, one of them UU.ASU4, UU.ASU5 or UU.NOQ. The manuscript reports 10,700 observations, 541 events and 88 stations; `EVCODES.out` lists 551 events. The published G(R) and S_j are committed, so a rebuilt inversion has a target. | — | Not needed for stages 1–4 |
 
 G6 and G9 change what SpecMod computes, so each needs its own tests and a
 changelog entry. G3–G5 are orchestration; build them as scripts under
@@ -201,7 +221,7 @@ afterwards is how a reproduction gets tuned to its answer.
 | 1. Figure 2 | Mainshock, US.DUG transverse | Passes the SNR gate. \|Δlog₁₀Ω\| ≤ 0.05 (≈ 0.03 in Mw), `f_c` within 10%, `t*` within 10%, all against that row of Table S2. Overlays Figure 2 by eye. |
 | 2. Pilot | 20–40 spectra: mainshock plus 3–4 aftershocks of ML ~1–4; broadband stations spread evenly in log distance over 4.5–400 km, US.DUG and one near-source station included (REFACTOR_PLAN §5.2.6) | ≥ 90% of rows within stage-1 tolerances, and every miss explained. Same pass/fail verdict on the SNR gate for every row. Fetch time, per-event disk and runtime measured. |
 | 3. Full catalogue | All 2,103 events | Selected-pair count within 2% of Table S2's. Overlap of the (event, channel) sets ≥ 0.95 (intersection over union). Median \|Δlog₁₀Ω\| ≤ 0.02, 95th percentile ≤ 0.10. No trend of Δ with distance or magnitude (slope consistent with zero). |
-| 4. Mw | Every event with ≥ 3 stations, once G6 and G9 are in, with G(R) and S_j from Tables S3 and S4 | \|ΔMw\| ≤ 0.1 against Table S7's Mw,direct for each Table S1 event. Median \|ΔMw\| ≤ 0.05 over Table S7's 635 events. Figures 12 and 13 redrawn from the result. |
+| 4. Mw | Every event in `CombinedCatalogFinal.csv`, once G6 and G9 are in, with G(R) and S_j from `DistanceCorrection.csv` and `StationCorrections.csv` | Per event, against `median_mw_direct`: \|ΔMw\| ≤ 0.1 for each Table S1 event, median \|ΔMw\| ≤ 0.05 over the 635. The same without station corrections, against the `nsc_mw_direct` columns. The station count per event matches `count_mw_direct` for at least 95% of events, which checks the selection independently of the magnitudes. Figures 12 and 13 redrawn from the result. |
 | 5. Legacy re-run (only if stage 1 or 2 misses) | Pilot set under 0.1.1 at commit `453c77c` | Separates what the misses are due to: parameters, code version, or environment. The free variable to search first is noise rotation (off, `rotate`, `boost`), and only after a miss (study file note). |
 
 Run stage 1 with the study file exactly as committed. Its UNVERIFIED values
@@ -330,9 +350,9 @@ about **0.6 GB peak per worker**. Workers = min(cores − 1, free RAM in GB ÷ 1
 
 ## Open questions
 
-1. **The supplement files.** Neither version's tables are in hand. Stages 1–4
-   need the Ω database (SRL3 Table S2, R1 `DSMDatabase.csv`), G(R) and S_j
-   (Tables S3 and S4 in both), and the Mw catalogue (SRL3 Table S7).
+1. **The Ω database.** G(R), S_j and the Mw catalogue are committed. The Ω
+   database (SRL3 Table S2, R1 `DSMDatabase.csv`) is not in the working
+   folder under either name. Stages 1–3 compare against it. Where is it?
 2. **The Ω database's columns**: units, whether Ω is from stage 1 or stage 2,
    and which identifiers join it to SpecMod's rows (event id,
    `NET.STA.LOC.CHA`).
@@ -340,11 +360,11 @@ about **0.6 GB peak per worker**. Workers = min(cores − 1, free RAM in GB ÷ 1
    UUSS. Is the catalogue as it stood then still available? UUSS may have
    revised locations since, and the nearest stations' hypocentral distances
    depend on them.
-4. **What the counts mean.** The 11,226 Ω were "generated by fitting 96,169
-   waveforms": about 46 traces but 5.3 Ω per event. R1 doesn't explain the
-   difference. If the 96,169 count every fitted trace, the three-band gate or
-   the stage-2 requirements removed the rest. Which was it? The G(R)
-   inversion's selection is separate: it then used 10,700 of the 11,226.
+4. **What the counts mean.** The 11,226 Ω are settled: one per event and
+   station behind the 635 Mw. They were "generated by fitting 96,169
+   waveforms", about 46 per catalogued event, and R1 doesn't say what removed
+   the rest: the three-band gate, the stage-2 requirements, or events left
+   without an Mw. The inversion then used 10,700 of the 11,226.
 5. **0.1.1's fit bounds and initial guess.** The near-bound rule of
    `pass_fitting` (0.8.0) can drop stations that 0.1.1 kept.
 6. **The study file's UNVERIFIED values**, if anyone remembers them: noise
@@ -352,8 +372,10 @@ about **0.6 GB peak per worker**. Workers = min(cores − 1, free RAM in GB ÷ 1
 7. **Gaps in records**: whether a trace with a gap inside its windows was
    dropped, merged, or filled.
 8. **Co-sited instruments.** R1 prefers UT01 (broadband) over COY where the two
-   share a site. Was "prefer the broadband" the rule everywhere, or a decision
-   for that site? Near the source, where broadbands clip, it matters.
+   share a site, but `StationCorrections.csv` gives their shared row the type
+   SM. Which instrument produced that correction? And was "prefer the
+   broadband" the rule everywhere, or a decision for that site? Near the
+   source, where broadbands clip, it matters.
 9. **The response band.** Both versions convert each trace "for the frequency
    range specified by that station's response file" and name no pre-filter.
    Was the band taken from each response's stage gains, a fixed fraction of
@@ -370,3 +392,6 @@ about **0.6 GB peak per worker**. Workers = min(cores − 1, free RAM in GB ÷ 1
     horizontals only.
 14. **The vertical component**: keep it in the archive, as
     `datasets/magna_2020.toml` does, at about +45 GB, or fetch horizontals only?
+15. **541 or 551 events in the inversion.** The manuscript says 541;
+    `EVCODES.out` lists 551. Is one of them a later run, or were ten events
+    dropped after the output was written?
