@@ -58,7 +58,7 @@ What the committed files settle, measured from them:
   two). The catalogue does not apply the inversion's three-station rule, so
   stage 4 compares every event, not only those with three.
 - **The inversion used 551 events**, all in the catalogue (`EVCODES.out`). The
-  manuscript says 541 (open question 15).
+  manuscript says 541 (open question 14).
 - **COY and UT01 share one station correction**, and the row's instrument type
   is SM, while R1 says UT01, the broadband, was preferred (open question 8).
 
@@ -77,7 +77,8 @@ need the coda catalogue as input.
 | Stations | 88 within 400 km: UU 73 (42 broadband at 100 Hz, 2 of them also at 40 Hz; 31 strong motion at 100 Hz), and 15 other broadband (6 at 100 Hz, 9 at 40 Hz) from IE 3, IW 5, N4 1, NN 1, RE 1, US 4 | published |
 | Source | IRIS/EarthScope FDSN for waveforms and metadata. The events were "detected and located by UUSS", and Data and Resources cites the UUSS Magna sequence catalogue, so distances use the UUSS locations. ComCat ids such as `uu60363602` (the mainshock) are only a way to request the data | published, `datasets/magna_2020.toml` |
 | Window per channel | 60 s before origin to 300 s after: 36,000 samples at 100 Hz | config |
-| Channels per event | ~507 for 88 stations, when HH, BH, HN and EN are all fetched | measured in a live fetch, REFACTOR_PLAN §5.2.1 |
+| Channels per event | ~507 for 88 stations, when HH, BH, HN and EN are all fetched with their verticals | measured in a live fetch, REFACTOR_PLAN §5.2.1 |
+| Component | **Transverse only.** Step 2 rotates the horizontals to radial and transverse, steps 4 and 6 cut signal and noise from the transverse, and Figure 2 shows US.DUG's transverse trace | published (R1) |
 | Format | miniSEED (raw counts) plus StationXML with responses, plus QuakeML for the event | `specmod.acquire` |
 
 **Size.** The waveform figure scales the shipped PNR event: its miniSEED
@@ -95,8 +96,16 @@ and the per-sample figure probably overstates Magna's.
 | Spectra (HDF5) | 17 kB per spectrum (483 kB for the 28 tutorial spectra, measured) | 96,169 × 17 kB ≈ 1.7 GB | estimate |
 | Fit tables (Parquet) | — | under 100 MB | estimate |
 
-Budget **250 GB free** on the data drive. The pilot (stage 2 below) measures
-the real per-event size, and that figure replaces the estimate.
+**Fetch the horizontals only, about 90 GB.** The analysis reads only the
+transverse, and Pg and Sg come from group velocities, not picks, so no step
+reads the vertical. `datasets/magna_2020.toml` fetches all three components
+as an archive choice; the run's fetch configs (G3) take `HH[EN12]`,
+`BH[EN12]`, `HN[EN12]` and `EN[EN12]` instead. The one case that needs a
+vertical is orientation: see step 4 and G10.
+
+Budget **150 GB free** on the data drive for the horizontals-only fetch. The
+pilot (stage 2 below) measures the real per-event size, and that figure
+replaces the estimate.
 
 **Layout on disk.** `D:\magna` stands for any short path on a local NTFS
 drive.
@@ -154,10 +163,25 @@ steps marked **G2** must be passed by hand.
    band rather than one fixed band. SRL3 and R1 use the same words and neither
    names a pre-filter. How that band was read off the response is open
    question 9.
-4. **Rotate to the transverse.** First `Stream.rotate("->ZNE", inventory=inv)`,
-   which handles 1/2-oriented sensors. Then set `back_azimuth` with
-   `specmod.preprocess.with_distance` and call `rotate("NE->RT")`. Keep T. This
-   is ObsPy; SpecMod has no wrapper for it.
+4. **Rotate to the transverse and keep T.** `specmod.preprocess.with_distance`
+   sets each trace's `back_azimuth`, and ObsPy's `Stream.rotate("NE->RT")`
+   reads it from there. Measured on the shipped PNR event, with `HHN` and `HHE`
+   response-corrected: 28 horizontals become 28 R and T traces; one station's T
+   equals an explicit rotation by its back azimuth; and N² + E² = R² + T².
+   The transverse then windows and transforms like any channel: 14 transverse
+   pairs, all passing the band search. `studies/magna_2020/check_rotation.py`
+   reproduces each of these.
+
+   SpecMod has no rotation or component-selection step of its own, so the run
+   script calls ObsPy (G10). `NE->RT` takes N and E at their channel codes and
+   assumes they point at 0° and 90°. A sensor labelled 1/2, or N/E with an
+   inventory azimuth that is not 0°/90°, must be brought to N/E first. ObsPy's
+   `rotate("->ZNE", inventory=...)` does that only for a complete set of three
+   components, so for those stations it needs the vertical. The PNR inventory
+   has no azimuths, so this step is untested here and goes into the pilot.
+   `[snr] rotation_increment` is unrelated: it belongs to the noise model,
+   which "rotates" the noise spectrum towards the signal, and no code reads
+   it.
 5. **Arrivals** from group velocities: `with_theoretical_picks(st, otime)`,
    which reads `p_velocity = 5.9`, `s_velocity = 3.4` and `arrival_distance =
    "rhyp"` from the study file (**G2**). Arrivals were timed over hypocentral
@@ -195,12 +219,13 @@ ordered by the stage they block.
 |---|---|---|---|
 | G1 | **The three-band SNR gate is applied.** **Closed by #61**, together with the `band_snr_method` choice. | — | Stage 1 |
 | G2 | **The windowing functions read `[windows]`**, including the new `arrival_distance`. **Closed by #61**, which also makes `load_config` refuse any setting no code reads and removes the study file's unread `[acquire]` table. | — | Stage 1 |
-| **G3** | **Acquisition is one event per config.** `specmod.acquire.fetch` takes a single `[event]`. 2,103 events need a catalogue-driven loop that generates per-event specs, retries, skips events whose `manifest.json` already verifies, and writes the inventory once instead of once per event. | `EventSpec` holds one event | Stage 3 |
+| **G3** | **Acquisition is one event per config.** `specmod.acquire.fetch` takes a single `[event]`. 2,103 events need a catalogue-driven loop that generates per-event specs, retries, skips events whose `manifest.json` already verifies, and writes the inventory once instead of once per event. It requests the horizontals only, plus the vertical at the stations G10 names. | `EventSpec` holds one event | Stage 3 |
 | **G4** | **No batch runner with checkpoints.** A per-event driver that runs preprocessing and fitting, writes outputs atomically, records failures, and resumes. See [Chunking and resuming](#chunking-and-resuming). | — | Stage 2 (pilot) |
 | **G5** | **Comparison against Table S2.** It joins on (event, network.station, channel) and reports per-row differences and selection overlap. It belongs in `studies/magna_2020/`, not in the package. | — | Stage 1 |
 | **G6** | **Mw inputs.** The supplement publishes G(R) at its distance nodes (Table S3) and the station corrections S_j (Table S4), so both can come in as data. `spreading.Tabulated` takes G(R) directly, interpolated against hypocentral distance as Equation 2 does. `station_moments` has no term for S_j and needs one. `MediumConstants` is a single scalar set, while the paper takes V_S and ρ from the Western-US model of Herrmann *et al.* (2011) **at each source depth**, which needs a depth lookup. Neither version tabulates the values, so they come from the model itself. The other constants map directly: `reference_distance_m = 1000`, `free_surface = 2`, `radiation_pattern = 0.55`. | `magnitude.py` | Stage 4 |
 | **G9** | **The event Mw is a median.** The paper takes the median of station Mw and reports its standard deviation and standard error; `CombinedCatalogFinal.csv` carries all of them, and the count. `event_magnitude` takes the mean after rejecting stations beyond 2.5 standard deviations (Holt 2019). It needs a median option, both uncertainties, and a path with no station corrections, to compare against the `nsc_` columns. | `magnitude.event_magnitude` | Stage 4 |
 | G7 | Optional: **the 0.1.1 environment** (ObsPy 1.2.0, SciPy 1.4.1, NumPy 1.18, pandas 1.0.0, Matplotlib 3.2.1 from Data and Resources; mtspec with gfortran). The repository has no Dockerfile. | — | Stage 5 |
+| **G10** | **Rotation to radial and transverse.** SpecMod has no step for it and nothing in the configuration selects a component. The script can call ObsPy, as step 4 does. A SpecMod step would rotate each station's two horizontals by their inventory azimuths in 2-D, so that 1/2-labelled and misoriented sensors need no vertical, and select the component the study names. Its configuration key, a `component = "T"`, lands with the code that reads it: #61 makes `load_config` refuse a key nothing reads. Until then the run fetches the vertical only for stations whose horizontals are not N/E at 0°/90°, which the inventory shows before any waveform is fetched. | `grep -rn "NE->RT" src/specmod` finds nothing | Stage 1 |
 | G8 | Optional: **the non-parametric G(R) inversion**, to reproduce Tables S3 and S4 and Figures 3–5 rather than read them. The manuscript and `NODECODES.out` specify it: 18 nodes in all, 15 evenly spaced in log distance over 10–400 km plus nodes at 1, 5.5 and 8 km; an iterative least-squares solve with Lagrange multipliers for ten constraints, which tie nine log₁₀ M0 to the Pang *et al.* (2020) moment tensors and set the station corrections to sum to zero; first- and second-derivative smoothing with SF = 1.35, taken from an L-curve over 20 values from 0.01 to 5.00. The data selection is: stations with Ω from at least five events; events with at least three stations spanning a fifth of 4.5–400 km, one of them UU.ASU4, UU.ASU5 or UU.NOQ. The manuscript reports 10,700 observations, 541 events and 88 stations; `EVCODES.out` lists 551 events. The published G(R) and S_j are committed, so a rebuilt inversion has a target. | — | Not needed for stages 1–4 |
 
 G6 and G9 change what SpecMod computes, so each needs its own tests and a
@@ -388,10 +413,7 @@ about **0.6 GB peak per worker**. Workers = min(cores − 1, free RAM in GB ÷ 1
 12. **Stage 5**: is the 0.1.1 legacy re-run wanted? On Windows it needs Docker
     Desktop or WSL 2.
 13. **The workstation**: cores, RAM, free space on the data drive, and network
-    bandwidth. These set the worker counts and decide whether to fetch
-    horizontals only.
-14. **The vertical component**: keep it in the archive, as
-    `datasets/magna_2020.toml` does, at about +45 GB, or fetch horizontals only?
-15. **541 or 551 events in the inversion.** The manuscript says 541;
+    bandwidth. These set the worker counts.
+14. **541 or 551 events in the inversion.** The manuscript says 541;
     `EVCODES.out` lists 551. Is one of them a later run, or were ten events
     dropped after the output was written?
