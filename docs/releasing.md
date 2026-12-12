@@ -131,8 +131,10 @@ does on its way past.
    since the last release.
 3. Read the changelog. This is the review, and the only one — after the merge
    nothing else is asked.
-4. **If the changelog carries anything on the roadmap, move it there first**,
-   in its own commit on `main` before merging the release PR. See below.
+4. The roadmap is filed in the same pull request: the
+   *In progress — not yet released* section of `docs/roadmap.md` has already
+   been renamed to *Shipped in vX.Y.Z*, with this release's version, on the
+   release branch. See below.
 5. Merge it. release-please creates the tag and the GitHub Release; the
    `publish` job builds the sdist and wheel from **the tag**, checks their
    version against it, and uploads to PyPI; Zenodo mints the DOI from the
@@ -143,18 +145,38 @@ To skip a release, do not merge the PR. It stays open and keeps accruing.
 ### Keeping the roadmap honest
 
 [The roadmap](roadmap.md) distinguishes *In progress — not yet released* from
-*Shipped in vX.Y.Z*, and that distinction is only worth anything if someone
-maintains it. Step 4 is where it is maintained, because that is the one moment
-the information exists: the changelog in front of you says exactly what this
-release carries.
+*Shipped in vX.Y.Z*. Work goes under the first when it merges, in the same
+pull request as the work, and the release moves it to the second.
 
-Only entries move by hand. The version in "Where it is now" is a
-`{{ release }}` substitution resolved at build time, so it needs no
-maintenance and cannot disagree with the build it appears in.
+The move is automatic. After release-please runs, `release.yml` checks out the
+release pull request's branch, reads the version it proposes from
+`.release-please-manifest.json`, and runs:
 
-A release that carries nothing from the roadmap — most patch releases — needs
-no edit at all. The test is whether an entry under *In progress* is in the
-changelog you just read.
+```bash
+python tools/file_roadmap.py docs/roadmap.md 0.9.0
+```
+
+That renames the heading to `## Shipped in v0.9.0` and drops the sentence
+under it saying the version is still to come. The result is committed to the
+release branch as `chore(roadmap): ...`, so it is part of the release pull
+request's diff and lands with the merge. Check it there with the changelog.
+
+Two things follow from how release-please treats its branch:
+
+- **It is reapplied, not kept.** release-please rebuilds the branch from
+  `main` when the release notes change, which drops the commit; the same job
+  puts it back. When the notes have not changed, the branch is left alone and
+  the commit stays.
+- **Edits belong on `main`.** To change what an in-progress entry says, change
+  it on `main`; the release branch is regenerated from there.
+
+The tool matches the heading exactly, `## In progress — not yet released`. A
+reworded heading is not filed, and `tests/test_release_config.py` fails on
+the next release that ships without the page naming it.
+
+A release with nothing in progress, as most patch releases are, gets no
+roadmap commit. The version in "Where it is now" is a `{{ release }}`
+substitution resolved at build time, so it needs no maintenance either.
 
 ## Things that are the way they are for a reason
 

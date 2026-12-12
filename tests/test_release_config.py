@@ -287,6 +287,155 @@ class TestTheRoadmapKeepsUpWithTheReleases:
         assert newest[:2] >= published, (
             f"v{published[0]}.{published[1]} has shipped and the newest "
             f"version docs/roadmap.md names is v{'.'.join(map(str, newest))}. "
-            "Move what shipped out of *In progress — not yet released* and "
-            "give it a `## Shipped in` section."
+            "The release pull request should have filed it: check that "
+            "release.yml ran tools/file_roadmap.py, and that the section's "
+            "heading is exactly `## In progress — not yet released`."
         )
+
+
+def _load_file_roadmap() -> ModuleType:
+    """Import ``tools/file_roadmap.py``, a script like ``check_built_version``."""
+    path = ROOT / "tools" / "file_roadmap.py"
+    spec = importlib.util.spec_from_file_location("file_roadmap", path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["file_roadmap"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def filer() -> ModuleType:
+    return _load_file_roadmap()
+
+
+ROADMAP_SAMPLE = """# Roadmap
+
+## Shipped in v0.8.0
+
+### Earlier work
+
+Text.
+
+## In progress — not yet released
+
+Merged on `main`, and it will name its version when a release goes out.
+
+### New work
+
+What it does.
+
+## Planned
+
+### 1.0
+"""
+
+
+class TestFilingTheRoadmap:
+    """The release pull request names the version the in-progress work ships
+    in, so the roadmap changes in the same merge as the release."""
+
+    def test_the_section_takes_the_version_and_loses_the_pending_note(
+        self, filer: ModuleType
+    ) -> None:
+        filed = filer.file_roadmap(ROADMAP_SAMPLE, "0.9.0")
+
+        assert "## In progress — not yet released" not in filed
+        assert "will name its version" not in filed
+        assert "## Shipped in v0.9.0\n\n### New work\n" in filed
+        # Everything else is as it was.
+        assert filed.replace("## Shipped in v0.9.0\n\n", "") == (
+            ROADMAP_SAMPLE.replace(
+                "## In progress — not yet released\n\n"
+                "Merged on `main`, and it will name its version when a release "
+                "goes out.\n\n",
+                "",
+            )
+        )
+
+    def test_filing_twice_changes_nothing_the_second_time(
+        self, filer: ModuleType
+    ) -> None:
+        once = filer.file_roadmap(ROADMAP_SAMPLE, "0.9.0")
+        assert filer.file_roadmap(once, "0.9.0") == once
+
+    def test_a_page_with_nothing_in_progress_is_left_alone(
+        self, filer: ModuleType
+    ) -> None:
+        page = ROADMAP_SAMPLE.split("## In progress", maxsplit=1)[0] + "## Planned\n"
+        assert filer.file_roadmap(page, "0.9.0") == page
+
+    def test_the_section_is_filed_without_the_pending_note(
+        self, filer: ModuleType
+    ) -> None:
+        bare = ROADMAP_SAMPLE.replace(
+            "Merged on `main`, and it will name its version when a release "
+            "goes out.\n\n",
+            "",
+        )
+        assert "## Shipped in v0.9.0\n\n### New work" in filer.file_roadmap(
+            bare, "0.9.0"
+        )
+
+    @pytest.mark.parametrize(
+        ("page", "version", "complaint"),
+        [
+            (ROADMAP_SAMPLE, "v0.9.0", "not a version"),
+            (ROADMAP_SAMPLE, "0.9", "not a version"),
+            (
+                ROADMAP_SAMPLE + "\n## In progress — not yet released\n",
+                "0.9.0",
+                "should be one",
+            ),
+            (ROADMAP_SAMPLE, "0.8.0", "would give it two"),
+        ],
+    )
+    def test_what_it_refuses(
+        self, filer: ModuleType, page: str, version: str, complaint: str
+    ) -> None:
+        with pytest.raises(ValueError, match=complaint):
+            filer.file_roadmap(page, version)
+
+    def test_the_command_line_writes_the_file_and_says_so(
+        self, filer: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        page = tmp_path / "roadmap.md"
+        page.write_text(ROADMAP_SAMPLE, encoding="utf-8")
+
+        assert filer.main([str(page), "0.9.0"]) == 0
+        assert "## Shipped in v0.9.0" in page.read_text(encoding="utf-8")
+        assert "filed" in capsys.readouterr().out
+
+        assert filer.main([str(page), "0.9.0"]) == 0
+        assert "no in-progress section" in capsys.readouterr().out
+        assert filer.main([str(page), "nine"]) == 1
+
+    def test_the_real_roadmap_is_in_a_state_it_can_file(
+        self, filer: ModuleType
+    ) -> None:
+        """At most one in-progress heading, spelt exactly as the tool expects,
+        and filing it under the next patch version raises nothing."""
+        text = (ROOT / "docs" / "roadmap.md").read_text(encoding="utf-8")
+        loose = [
+            line
+            for line in text.splitlines()
+            if line.startswith("## ") and "in progress" in line.lower()
+        ]
+        assert all(line == filer.IN_PROGRESS for line in loose), loose
+        major, minor, patch = json.loads(MANIFEST.read_text())["."].split(".")
+        filer.file_roadmap(text, f"{major}.{minor}.{int(patch) + 1}")
+
+    def test_the_release_workflow_runs_it_on_release_please_s_branch(
+        self, package_config: dict
+    ) -> None:
+        """The branch name is release-please's own, built from the package
+        name; a rename in the config would point the step at nothing."""
+        workflow = WORKFLOW.read_text()
+        assert "tools/file_roadmap.py docs/roadmap.md" in workflow
+        branch = (
+            "release-please--branches--main--components--"
+            + package_config["package-name"]
+        )
+        assert f"BRANCH: {branch}" in workflow
+        assert ".release-please-manifest.json" in workflow

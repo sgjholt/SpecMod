@@ -52,6 +52,47 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
+      # docs/roadmap.md files merged work under "In progress — not yet
+      # released" until a release ships it. This renames that section to the
+      # version the release pull request proposes, on the pull request's own
+      # branch, so the page is filed in the same merge as the release and
+      # nothing has to be remembered afterwards.
+      #
+      # It runs on every push to main. release-please rebuilds its branch from
+      # main only when the release notes change, which drops this commit; the
+      # next step puts it back. When the branch already carries it, or there
+      # is no release branch, or nothing is in progress, it does nothing.
+      #
+      # Pushed with the same token as the release PR, for the same reason: a
+      # push made with GITHUB_TOKEN starts no workflow runs, and the new head
+      # would sit without the checks main requires.
+      - uses: actions/checkout@v7
+        if: steps.release.outputs.release_created != 'true'
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN_SPECMOD || secrets.GITHUB_TOKEN }}
+      - name: File the roadmap under the version the release PR proposes
+        if: steps.release.outputs.release_created != 'true'
+        env:
+          # release-please's branch for this package; see
+          # tests/test_release_config.py, which ties it to the config.
+          BRANCH: release-please--branches--main--components--specmod
+        run: |
+          if ! git fetch --quiet origin "$BRANCH"; then
+            echo "no release branch, nothing to file"
+            exit 0
+          fi
+          git switch --quiet --detach FETCH_HEAD
+          version=$(python3 -c 'import json; print(json.load(open(".release-please-manifest.json"))["."])')
+          python3 tools/file_roadmap.py docs/roadmap.md "$version"
+          if git diff --quiet; then
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit --quiet -am "chore(roadmap): file the in-progress work as shipped in v$version"
+          git push --quiet origin "HEAD:$BRANCH"
+          echo "filed docs/roadmap.md as v$version on $BRANCH"
+
   # Deliberately in this workflow rather than a separate publish.yml keyed on
   # `release: published`, which is what §6.5 of the plan used to describe. That
   # workflow could not fire at all while release-please ran on GITHUB_TOKEN,

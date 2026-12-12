@@ -354,17 +354,17 @@ guess written from documentation cannot substitute for:
 
 Each shipped entry names the version that carries it, so a reader can install
 that version and check the claim. Work that is merged but unreleased sits under
-*In progress* and gets its version when a release goes out — merged is not
-shipped, and this page does not blur the two. **There is no such section right
-now**, because nothing is merged and unreleased; that is the state the page
-should be in between releases, not a section that went missing.
+*In progress — not yet released* — merged is not shipped, and this page does
+not blur the two. When nothing is merged and unreleased, there is no such
+section.
 
-The move at release time is the step this page got wrong once. The v0.3.0 work
-sat under *In progress — not yet released* for a week after v0.3.0 was
-released, because `release-please` writes the changelog and the manifest and
-knows nothing about this file. `tests/test_release_config.py` now fails when
-the released minor version is ahead of every version this page names, which is
-the check that was missing rather than a rule that was.
+The section gets its version in the release itself. The release pull request
+renames it to *Shipped in vX.Y.Z*, with the version that pull request proposes,
+so the page changes in the same merge that makes the release. That is done by
+`tools/file_roadmap.py`, which `release.yml` runs on the release pull request's
+branch; see [Releasing the software](releasing.md#keeping-the-roadmap-honest).
+`tests/test_release_config.py` fails if a released minor version is ahead of
+every version this page names.
 
 Before v0.2.0 this was a list of stages, because there was no released version
 to point at and "done" could only mean merged. The full changelog for every
