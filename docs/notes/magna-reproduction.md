@@ -23,13 +23,13 @@ Where the paper or the data cannot settle something, it is listed under
 
 | Target | Paper item | SpecMod route | Status |
 |---|---|---|---|
-| One spectrum and its fit, US.DUG (broadband, **40 Hz**), mainshock | **Figure 2** | `spectrum_set_from_streams`, then `fit_event` | Runnable once G1 and G2 are merged (#61) |
-| Per-trace Ω, `f_c`, `t*` | **Table S2** (11,226 Ω, published) | the same, over every event | Needs G3–G5 |
+| One spectrum and its fit, US.DUG (broadband, **40 Hz**), mainshock | **Figure 2** | `spectrum_set_from_streams`, then `fit_event` | Runnable with #61 and #63; the comparison needs the Ω database's row |
+| Per-trace Ω, `f_c`, `t*` | **Table S2** (11,226 Ω, published) | the same, over every event, by `studies/magna_2020/process.py` | Runnable with #61–#65; G5, the comparison, needs the Ω database |
 | Fit band per trace: the SNR > 3 bandwidth, mostly 0.6–35 Hz | Figure 2 caption, **Figure S1** | `[snr]` band selection | Built |
 | Spectrum selection: which (event, channel) pairs pass | Implied by Table S2's rows | `[snr]` three-band gate | **G1**, closed by #61 |
 | Two-stage fit: event `f_c` as the inverse-hypocentral-distance-weighted mean, then a refit | Method section | `specmod.staged.fit_event`, `[geometry] distance_measure = "rhyp"` | Built |
-| G(R) at 18 distance nodes and 88 station corrections | **Tables S3, S4**; **Figures 3–6**; `DistanceCorrection.csv`, `StationCorrections.csv` | Used as data (G6); recomputing them is G8 | Needs G6; the data is committed |
-| Event Mw for 635 events: the **median** of station Mw, with its count, standard deviation and standard error, with station corrections and without | **Table S7**; **Figures 12, 13**; `CombinedCatalogFinal.csv` | `specmod.magnitude.event_magnitude` | Needs G6 and G9; the target is committed |
+| G(R) at 18 distance nodes and 88 station corrections | **Tables S3, S4**; **Figures 3–6**; `DistanceCorrection.csv`, `StationCorrections.csv` | Used as data (G6); recomputing them is G8 | Code in #62; the data is committed |
+| Event Mw for 635 events: the **median** of station Mw, with its count, standard deviation and standard error, with station corrections and without | **Table S7**; **Figures 12, 13**; `CombinedCatalogFinal.csv` | `specmod.magnitude.event_magnitude` | Code in #62 (G6, G9); the target is committed; the source-depth medium needs the Herrmann values |
 | The nine MT-constrained events, Mw 3.40–5.54 | **Table S1** | Reference values | — |
 | Throughput: 96,169 waveforms in ~4 h on one core (published) | Performance claim | Measured during the run | Recorded, not pass/fail |
 
@@ -99,9 +99,9 @@ and the per-sample figure probably overstates Magna's.
 **Fetch the horizontals only, about 90 GB.** The analysis reads only the
 transverse, and Pg and Sg come from group velocities, not picks, so no step
 reads the vertical. `datasets/magna_2020.toml` fetches all three components
-as an archive choice; the run's fetch configs (G3) take `HH[EN12]`,
-`BH[EN12]`, `HN[EN12]` and `EN[EN12]` instead. The one case that needs a
-vertical is orientation: see step 4 and G10.
+as an archive choice. The run's template, `datasets/magna_2020_catalogue.toml`
+(#64), asks for the N, E, 1 and 2 channels of HH, BH, HN and EN instead, and
+#63's rotation needs no vertical even for 1/2 sensors (step 4).
 
 Budget **150 GB free** on the data drive for the horizontals-only fetch. The
 pilot (stage 2 below) measures the real per-event size, and that figure
@@ -110,32 +110,27 @@ replaces the estimate.
 **Layout on disk.** `D:\magna` stands for any short path on a local NTFS
 drive.
 
+What `specmod fetch-catalogue` (#64) and `studies/magna_2020/process.py`
+(#65) write:
+
 ```text
 D:\magna\
-  reference\                 published values, read-only
-    table_s1.csv
-    table_s2.csv
-    figure2_dug.csv          digitised or exported Figure 2, if available
-  catalogue\
-    events.csv               id, origin, lat, lon, depth_km, ML, source catalogue
-    events.xml               the same as QuakeML, as fetched
-  stations\
-    inventory.xml            one StationXML for every channel and epoch (gap G3)
-  events\
-    <path_name(origin)>\     one specmod.datasets.EventDirectory per event
-      event.xml
-      manifest.json          written last by fetch: its presence marks the fetch done
-      waveforms\*.mseed
-      stations\inventory.xml only while G3 is open
-      spectra\<path_name(origin)>.h5
-  results\
-    run.json                 SpecMod commit, study-file hash, start and end, host
-    fits\<path_name(origin)>.parquet     per-event stage-1 and stage-2 rows
-    fits.parquet             merged after the run
-    failures.csv             event, phase, exception, message
-    logs\
-  compare\                   outputs of the validation step
+  events\                         specmod fetch-catalogue -o
+    catalogue_fetch.json          counts, and each event's status: fetched, skipped, failed
+    <path_name(origin)>\          one per catalogue row
+      manifest.json               written last by fetch: config, resolved event, hashes
+      <path_name(origin)>\        the specmod.datasets.EventDirectory
+        waveforms\*               one miniSEED file per channel, raw counts
+        stations\inventory.xml    StationXML with responses, per event (3.5 MB)
+  results\                        process.py --out
+    run.json                      study file, its hash, SpecMod version, totals
+    status\<event>.json           counts at every step, stations left out, event value, error
+    spectra\<event>.h5            the SpectrumSet, after the three-band gate
+    fits\<event>.parquet          both stages, with a stage column
+  compare\                        outputs of the validation step
 ```
+
+The reference values are in the repository, in `studies/magna_2020/reference/`.
 
 Event directories use `specmod.datasets.path_name`, which gives
 `20200318T130931.000000Z`. Windows needs those colon-free names: NTFS refuses
@@ -172,13 +167,15 @@ steps marked **G2** must be passed by hand.
    pairs, all passing the band search. `studies/magna_2020/check_rotation.py`
    reproduces each of these.
 
-   SpecMod has no rotation or component-selection step of its own, so the run
-   script calls ObsPy (G10). `NE->RT` takes N and E at their channel codes and
-   assumes they point at 0° and 90°. A sensor labelled 1/2, or N/E with an
-   inventory azimuth that is not 0°/90°, must be brought to N/E first. ObsPy's
-   `rotate("->ZNE", inventory=...)` does that only for a complete set of three
-   components, so for those stations it needs the vertical. The PNR inventory
-   has no azimuths, so this step is untested here and goes into the pilot.
+   `NE->RT` alone takes N and E at their channel codes and assumes they point
+   at 0° and 90°, and ObsPy's `rotate("->ZNE", inventory=...)`, which corrects
+   that, takes only complete three-component sets. So the run uses
+   `specmod.preprocess.to_radial_transverse` (#63) instead, which rotates each
+   station's two horizontals by their inventory azimuths and keeps
+   `[windows] component`. It equals ObsPy's `NE->RT` on the shipped event's 14
+   stations, and its tests cover 1/2 sensors, a misoriented N and a
+   non-orthogonal pair, none of which needs a vertical. The shipped inventory
+   has no azimuths, so the pilot checks the inventory path on Magna's own.
    `[snr] rotation_increment` is unrelated: it belongs to the noise model,
    which "rotates" the noise spectrum towards the signal, and no code reads
    it.
@@ -219,19 +216,19 @@ ordered by the stage they block.
 |---|---|---|---|
 | G1 | **The three-band SNR gate is applied.** **Closed by #61**, together with the `band_snr_method` choice. | — | Stage 1 |
 | G2 | **The windowing functions read `[windows]`**, including the new `arrival_distance`. **Closed by #61**, which also makes `load_config` refuse any setting no code reads and removes the study file's unread `[acquire]` table. | — | Stage 1 |
-| **G3** | **Acquisition is one event per config.** `specmod.acquire.fetch` takes a single `[event]`. 2,103 events need a catalogue-driven loop that generates per-event specs, retries, skips events whose `manifest.json` already verifies, and writes the inventory once instead of once per event. It requests the horizontals only, plus the vertical at the stations G10 names. | `EventSpec` holds one event | Stage 3 |
-| **G4** | **No batch runner with checkpoints.** A per-event driver that runs preprocessing and fitting, writes outputs atomically, records failures, and resumes. See [Chunking and resuming](#chunking-and-resuming). | — | Stage 2 (pilot) |
+| G3 | **Acquisition over a whole catalogue, with the catalogue's own hypocentres.** **Closed by #64.** `acquire.read_catalogue` makes each CSV row an explicit event, so the UUSS locations are used and no data centre resolves them. `fetch_catalogue` and `specmod fetch-catalogue` fetch each event into its own directory, skip one whose manifest verifies, record failures and carry on, with `--limit` for a pilot. `datasets/magna_2020_catalogue.toml` is the template: horizontals only, with the column names of `CombinedCatalogFinal.csv`. Still open: the inventory is written once per event (3.5 MB each), not shared. | — | Stage 3 |
+| G4 | **A batch runner with checkpoints.** **Closed by #65**: `studies/magna_2020/process.py`. See [Chunking and resuming](#chunking-and-resuming). | — | Stage 2 (pilot) |
 | **G5** | **Comparison against Table S2.** It joins on (event, network.station, channel) and reports per-row differences and selection overlap. It belongs in `studies/magna_2020/`, not in the package. | — | Stage 1 |
-| **G6** | **Mw inputs.** The supplement publishes G(R) at its distance nodes (Table S3) and the station corrections S_j (Table S4), so both can come in as data. `spreading.Tabulated` takes G(R) directly, interpolated against hypocentral distance as Equation 2 does. `station_moments` has no term for S_j and needs one. `MediumConstants` is a single scalar set, while the paper takes V_S and ρ from the Western-US model of Herrmann *et al.* (2011) **at each source depth**, which needs a depth lookup. Neither version tabulates the values, so they come from the model itself. The other constants map directly: `reference_distance_m = 1000`, `free_surface = 2`, `radiation_pattern = 0.55`. | `magnitude.py` | Stage 4 |
-| **G9** | **The event Mw is a median.** The paper takes the median of station Mw and reports its standard deviation and standard error; `CombinedCatalogFinal.csv` carries all of them, and the count. `event_magnitude` takes the mean after rejecting stations beyond 2.5 standard deviations (Holt 2019). It needs a median option, both uncertainties, and a path with no station corrections, to compare against the `nsc_` columns. | `magnitude.event_magnitude` | Stage 4 |
+| G6 | **Mw inputs.** **The code is closed by #62**: `Tabulated.from_log10` reads G(R) as published, `station_moments(station_corrections=...)` applies S_j (a `"COY/UT01"` key reaches both stations), and `LayeredMedium.at(depth_km)` gives the constants at a source depth. **The Herrmann *et al.* (2011) values are still needed** (open question 11). The supplement publishes G(R) at its distance nodes (Table S3) and the station corrections S_j (Table S4), so both can come in as data. `spreading.Tabulated` takes G(R) directly, interpolated against hypocentral distance as Equation 2 does. `station_moments` has no term for S_j and needs one. `MediumConstants` is a single scalar set, while the paper takes V_S and ρ from the Western-US model of Herrmann *et al.* (2011) **at each source depth**, which needs a depth lookup. Neither version tabulates the values, so they come from the model itself. The other constants map directly: `reference_distance_m = 1000`, `free_surface = 2`, `radiation_pattern = 0.55`. | `magnitude.py` | Stage 4 |
+| G9 | **The event Mw is a median.** **Closed by #62**: `event_magnitude(statistic="median", outlier_sigma=0, min_stations=1, station_corrections=...)`, with `std` (`ddof=1`, as pandas computes it) and `std_err` on every result, both `nan` from one station, as the catalogue reports them. The paper takes the median of station Mw and reports its standard deviation and standard error; `CombinedCatalogFinal.csv` carries all of them, and the count. `event_magnitude` takes the mean after rejecting stations beyond 2.5 standard deviations (Holt 2019). It needs a median option, both uncertainties, and a path with no station corrections, to compare against the `nsc_` columns. | `magnitude.event_magnitude` | Stage 4 |
 | G7 | Optional: **the 0.1.1 environment** (ObsPy 1.2.0, SciPy 1.4.1, NumPy 1.18, pandas 1.0.0, Matplotlib 3.2.1 from Data and Resources; mtspec with gfortran). The repository has no Dockerfile. | — | Stage 5 |
-| **G10** | **Rotation to radial and transverse.** SpecMod has no step for it and nothing in the configuration selects a component. The script can call ObsPy, as step 4 does. A SpecMod step would rotate each station's two horizontals by their inventory azimuths in 2-D, so that 1/2-labelled and misoriented sensors need no vertical, and select the component the study names. Its configuration key, a `component = "T"`, lands with the code that reads it: #61 makes `load_config` refuse a key nothing reads. Until then the run fetches the vertical only for stations whose horizontals are not N/E at 0°/90°, which the inventory shows before any waveform is fetched. | `grep -rn "NE->RT" src/specmod` finds nothing | Stage 1 |
+| G10 | **Rotation to radial and transverse.** **Closed by #63**: `preprocess.to_radial_transverse` rotates each station's two horizontals by their inventory azimuths, so 1/2-labelled and misoriented sensors need no vertical, and keeps `[windows] component`, which the Magna study pins to `"T"`. On the shipped event it equals ObsPy's `NE->RT` on all 14 stations. The fetch is horizontals only. | — | Stage 1 |
 | G8 | Optional: **the non-parametric G(R) inversion**, to reproduce Tables S3 and S4 and Figures 3–5 rather than read them. The manuscript and `NODECODES.out` specify it: 18 nodes in all, 15 evenly spaced in log distance over 10–400 km plus nodes at 1, 5.5 and 8 km; an iterative least-squares solve with Lagrange multipliers for ten constraints, which tie nine log₁₀ M0 to the Pang *et al.* (2020) moment tensors and set the station corrections to sum to zero; first- and second-derivative smoothing with SF = 1.35, taken from an L-curve over 20 values from 0.01 to 5.00. The data selection is: stations with Ω from at least five events; events with at least three stations spanning a fifth of 4.5–400 km, one of them UU.ASU4, UU.ASU5 or UU.NOQ. The manuscript reports 10,700 observations, 541 events and 88 stations; `EVCODES.out` lists 551 events. The published G(R) and S_j are committed, so a rebuilt inversion has a target. | — | Not needed for stages 1–4 |
 
-G6 and G9 change what SpecMod computes, so each needs its own tests and a
-changelog entry. G3–G5 are orchestration; build them as scripts under
-`studies/magna_2020/` first, and move anything general into the package once
-it has run once.
+G5 stays open: it compares against the Ω database, which is not in hand (open
+question 1). G7 and G8 are optional and not built. Everything else is in a PR,
+#61 to #65. #63 and #65 are stacked on #61, so they merge in the order 61, 63,
+65; #62 and #64 are independent of them.
 
 ## Run stages
 
@@ -262,7 +259,7 @@ These commands exist today:
 # Once. uv 0.13.7 is the version CI pins.
 git clone https://github.com/sgjholt/SpecMod.git D:\src\SpecMod
 cd D:\src\SpecMod
-git checkout <tag that contains G1-G5>
+git checkout <a tag that contains #61-#65>
 uv venv --python 3.11
 uv pip install -e ".[io,dev]"
 uv run pytest -m "not dataset" -q                  # stage 0
@@ -275,19 +272,25 @@ uv run specmod fetch datasets\magna_2020.toml -o D:\magna\events\20200318T130931
 uv run specmod fetch datasets\magna_2020.toml -o D:\magna\events\20200318T130931.000000Z --verify
 ```
 
-These are the scripts G3–G5 add. The names are proposals:
+The run itself, with #64 and #65:
 
 ```powershell
-uv run python studies\magna_2020\catalogue.py --out D:\magna\catalogue
-uv run python studies\magna_2020\fetch_all.py --catalogue D:\magna\catalogue\events.csv `
-    --root D:\magna --workers 2
+# Fetch the 635 events with an Mw, horizontals only. Rerun to resume;
+# --limit 5 makes a pilot.
+uv run specmod fetch-catalogue datasets\magna_2020_catalogue.toml `
+    studies\magna_2020\reference\CombinedCatalogFinal.csv -o D:\magna\events
+
+# Process them under the study file. Rerun to resume; --only <event> picks
+# events, --retry-failed reruns failures.
 uv run python studies\magna_2020\process.py --study studies\magna_2020_paper.toml `
-    --root D:\magna --workers 6 [--events <id,...>] [--retry-failed]
-uv run python studies\magna_2020\compare.py --reference D:\magna\reference\table_s2.csv `
-    --fits D:\magna\results\fits.parquet --out D:\magna\compare
+    --events D:\magna\events --out D:\magna\results --workers 6
 ```
 
-What the scripts must get right on Windows:
+The comparison scripts (G5, and stage 4's against `CombinedCatalogFinal.csv`)
+are not written yet; stage 4 needs #62's `event_magnitude` over
+`results\fits\*.parquet`.
+
+What the scripts get right on Windows, and any new one must too:
 
 - **Worker processes start by `spawn`.** Every script needs an
   `if __name__ == "__main__":` guard, and each worker function must be
@@ -349,25 +352,24 @@ about **0.6 GB peak per worker**. Workers = min(cores − 1, free RAM in GB ÷ 1
 
 ## Chunking and resuming
 
-- **The unit of work is one event, in three phases.** Each phase's output marks
+This is what #64 and #65 implement.
+
+- **The unit of work is one event, in two phases.** Each phase's output marks
   it done:
 
-  | Phase | Done when |
-  |---|---|
-  | fetch | `manifest.json`, and `specmod fetch --verify` passes |
-  | spectra | `spectra\<event>.h5` |
-  | fit | `results\fits\<event>.parquet` |
+  | Phase | Done when | Skipped on a rerun when |
+  |---|---|---|
+  | fetch | `events\<event>\manifest.json` | its files still match the manifest's hashes (`verify`) |
+  | process | `results\status\<event>.json` says `done` | its study-file hash and SpecMod version match, and `spectra\<event>.h5` and `fits\<event>.parquet` exist |
 
-- **On start**, skip every phase whose output exists **and** whose recorded
-  study-file hash and SpecMod commit match the current ones. SpecMod already
-  writes the configuration, its hash and its version into every output.
-  Anything else is redone.
-- **Chunks** are 50 events in origin-time order. `results\run.json` records
-  each completed chunk, so progress is visible and a partial run can be
-  compared before the rest finishes.
-- **A failure is a row, not a crash**: event, phase, exception and message go
-  to `failures.csv`, and the run continues. `--retry-failed` reruns only those
-  rows.
+- **Writes are atomic.** Every output is written under a temporary name and
+  renamed into place, so a stopped run leaves nothing half-written.
+- **A failure is recorded, not a crash.** The fetch report and the status
+  record hold the exception, and the run continues. A failed fetch is tried
+  again on the next run; a failed processing step waits for `--retry-failed`.
+- **Progress is visible.** `events\catalogue_fetch.json` is rewritten after
+  every event; `results\status\` grows one file per event; `results\run.json`
+  is written at the end with the totals.
 - **Pin the code.** Install from a tag, and record `git rev-parse HEAD` and
   `uv pip freeze` in `run.json`. Never change the study file during a run; a
   changed hash makes the next start redo everything it touches, which is the
