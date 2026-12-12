@@ -37,13 +37,18 @@ repos:
       # of it — a corrupted pickle that still looks like a plausible diff.
       # Anything binary has to be excluded by hand; the hooks do not detect it.
       #
+      # `studies/magna_2020/reference/` holds a paper's published values,
+      # byte for byte: Windows line endings, a byte-order mark and a missing
+      # final newline are part of what was published, and its tests pin each
+      # file's hash.
+      #
       # The two vendored directories under `docs/_static/` are excluded for
       # both reasons at once. Their `.woff2` files are binary, and the licences
       # beside them have to stay byte identical to what upstream publishes —
       # `trailing-whitespace` edited Merriweather's OFL the first time it was
       # staged, which is a licence rewritten to satisfy a linter.
       - id: end-of-file-fixer
-        exclude: &verbatim '(\.spec$|^docs/_static/(fonts|katex)/)'
+        exclude: &verbatim '(\.spec$|^docs/_static/(fonts|katex)/|^studies/magna_2020/reference/)'
       - id: trailing-whitespace
         exclude: *verbatim
       - id: mixed-line-ending

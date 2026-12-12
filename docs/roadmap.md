@@ -331,6 +331,23 @@ used to vote in the event value no longer do: 23 of 28 on PNR at a corner
 frequency floor of 8 Hz, where 7 did before. With the shipped bounds nothing
 moves. The count stands at zero.
 
+### Reproducing the Magna paper
+
+The experiment that checks this package against the paper it was written for:
+Figure 2, the per-trace fits of Table S2, and the event Mw, rerun from the
+data. [The plan](notes/magna-reproduction.md) covers the data, the steps and
+how each is validated, checked against the manuscript. It also lists what has
+to be built first: acquisition over a whole catalogue, a resumable runner, the
+comparison against Table S2, and the Mw inputs. The last are the published
+G(R) and station corrections (Tables S3 and S4), and an event Mw taken as the
+median of the station values, as the paper does.
+
+```{toctree}
+:hidden:
+
+notes/magna-reproduction
+```
+
 ## After 1.0
 
 Designed but deliberately not on the path to 1.0, because each is blocked on
