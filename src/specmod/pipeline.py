@@ -224,6 +224,7 @@ def _compare_settings(overrides: Mapping[str, Any] | None = None) -> dict[str, A
         "max_nyquist_fraction": config.snr.max_nyquist_fraction,
         "rotation_space": config.snr.rotation_space,
         "require_bands": config.snr.bands if config.snr.assert_bandwidths else None,
+        "band_snr_method": config.snr.band_snr_method,
     }
     settings.update(overrides or {})
     return settings

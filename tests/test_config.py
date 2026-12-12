@@ -201,6 +201,7 @@ def test_magna_study_config_matches_the_published_workflow() -> None:
         use_env=False,
     ).config
     assert cfg.windows.s_velocity == 3.4  # Pechmann et al. 2007
+    assert cfg.windows.arrival_distance == "rhyp"  # arrivals timed hypocentrally
     assert cfg.windows.p_velocity == 5.9
     assert cfg.windows.s_start_ratio == 0.8  # window opens at 80% of Pg-Sg
     assert cfg.windows.s_length == 20.0

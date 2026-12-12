@@ -71,6 +71,14 @@ class WindowsConfig:
     p_velocity: float = 5.9
     s_velocity: float = 2.9
 
+    #: The distance theoretical arrivals are timed over: ``"repi"`` or
+    #: ``"rhyp"``, both set by :func:`specmod.preprocess.with_distance`. Its own
+    #: setting rather than ``[geometry] distance_measure``, which weights the
+    #: event fit and corrects for spreading: one study can time arrivals
+    #: epicentrally and weight hypocentrally, and changing one must not move
+    #: the other.
+    arrival_distance: Literal["repi", "rhyp"] = "repi"
+
     #: Used when an S pick is missing: s_time = p_time + emergency_ratio * (p - o).
     emergency_ratio: float = 1.7
 
@@ -209,6 +217,12 @@ class SnrConfig:
     #: this as its selection criterion; it ships disabled.
     assert_bandwidths: bool = False
     bands: tuple[tuple[float, float], ...] = ((2.0, 4.0), (4.0, 6.0), (6.0, 8.0))
+    #: How the gate measures the ratio in each band. ``"unbinned"`` divides the
+    #: mean unbinned amplitudes, as 0.1.1 did. ``"binned"`` divides the means
+    #: of the smoothed spectra the band search uses. The two can differ where
+    #: a band edge falls inside a log bin: by up to 19% in one band on the PNR
+    #: windows, without changing which pairs pass there.
+    band_snr_method: Literal["unbinned", "binned"] = "unbinned"
 
     #: Scale noise amplitude by sqrt(len(signal)/len(noise)) when the noise
     #: window is shorter than the signal window.

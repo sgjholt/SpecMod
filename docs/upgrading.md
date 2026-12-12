@@ -24,17 +24,26 @@ configuration that turned it on, such as `studies/magna_2020_paper.toml`, now
 selects fewer pairs. Outside configuration, pass `require_bands=[(2, 4), ...]`
 to `SpectrumPair.compare`.
 
+The new `[snr] band_snr_method = "binned"` measures each band on the smoothed
+spectra the band search uses instead. On the PNR windows a band's ratio
+differs between the two by up to 19%, and no pair changes verdict. The Magna
+study pins `"unbinned"`, which reproduces the paper's selection.
+
 **The windowing functions read `[windows]`.** Each argument left unset comes
 from the configuration:
 
 | Function | Arguments | Settings |
 |---|---|---|
-| `with_theoretical_picks` | `p`, `s` | `p_velocity`, `s_velocity` |
+| `with_theoretical_picks` | `p`, `s`, `dmetric` | `p_velocity`, `s_velocity`, `arrival_distance` |
 | `with_picks` | `emergency_ratio` | `emergency_ratio` |
 | `s_window` | `rafp`, `tafs`, `time_after`, `sta_shift`, `refine_window`, `refine_percentiles` | `s_start_ratio`, `s_length`, `s_length_mode`, `station_shifts`, `refine`, `refine_percentiles` |
 | `p_window` | `bf`, `tafp`, `time_after`, `sta_shift`, `refine_percentiles` | `p_before`, `p_length`, `p_length_mode`, `station_shifts`, `refine_percentiles` |
 | `get_noise_p` | `bshift` | `noise_shift` |
 | `get_noise_s` | `bf`, `bshift` | `noise_length`, `noise_shift` |
+
+`arrival_distance` is new, `"repi"` as shipped, and separate from
+`[geometry] distance_measure`, which weights the event fit. The Magna study
+sets both to `"rhyp"`, because the paper timed arrivals hypocentrally.
 
 The shipped settings equal the old literal defaults, so a call without a
 configuration cuts the same windows. A configuration that set any of these

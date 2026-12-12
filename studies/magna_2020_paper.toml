@@ -37,6 +37,13 @@
 # Group velocities from Pechmann et al. (2007).
 p_velocity = 5.9
 s_velocity = 3.4
+# Arrivals were timed over hypocentral distance, on the author's word: the
+# manuscript does not state it, and the script that called 0.1.1's
+# basic_set_theoreticals is not in this repository. That function defaulted
+# to dmetric='repi', so this is a value the default would have got wrong.
+# Separate from [geometry] distance_measure below, which is also rhyp here
+# but sets the event weighting.
+arrival_distance = "rhyp"
 # 20 s window opening at 80% of the elapsed Pg-Sg time, on the transverse.
 s_start_ratio = 0.8
 s_length = 20.0
@@ -104,6 +111,17 @@ resolution_floor = false
 tolerance = 3.0
 assert_bandwidths = true
 bands = [[2.0, 4.0], [4.0, 6.0], [6.0, 8.0]]
+# Mean unbinned signal over mean unbinned noise in each band, which is what
+# 0.1.1's __assert_bandwidths_test computed. Pinned, so the comparison with
+# the paper does not depend on the package default.
+#
+# The manuscript's order reads the other way: step 8 takes log10 of both
+# spectra and bins them evenly in log space, and step 9 then selects on SNR in
+# the three bands, which describes a test on the binned spectra. The code that
+# produced the published numbers is the better record of what was done, so
+# this follows the code. If the re-run's selection disagrees with Table S2,
+# "binned" is the first setting to try.
+band_snr_method = "unbinned"
 # See the UNVERIFIED note above.
 rotate_noise = true
 rotation_method = "boost"

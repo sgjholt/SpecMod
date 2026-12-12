@@ -38,6 +38,7 @@ from .spectrum import Spectrum
 from .units import Motion
 
 __all__ = [
+    "BAND_SNR_METHODS",
     "BinnedSpectrum",
     "FittableView",
     "SpectrumPair",
@@ -196,6 +197,11 @@ def interpolate_onto(
     return np.interp(target_freq, freq, amp)
 
 
+#: The spectra the three-band gate can measure its ratio on; see
+#: :meth:`SpectrumPair.compare`.
+BAND_SNR_METHODS = ("unbinned", "binned")
+
+
 def band_snr(
     freq: NDArray[np.float64],
     signal_amp: NDArray[np.float64],
@@ -214,8 +220,10 @@ def band_snr(
     reproduce the paper's selection.
 
     The noise is expected as :meth:`SpectrumPair.compare` leaves it: rescaled
-    for its length, interpolated onto ``freq`` and rotated. ``nan`` when no
-    frequency falls in the band, which a caller should treat as a failure.
+    for its length, interpolated onto ``freq`` and rotated. The same function
+    measures the binned variant when given the binned arrays and bin centres.
+    ``nan`` when no frequency falls in the band, which a caller should treat as
+    a failure.
     """
     in_band = (freq >= low) & (freq < high)
     if not np.any(in_band):
@@ -347,6 +355,7 @@ class SpectrumPair:
         rotation_space: tuple[float, float] = (0.001, 1.001),
         smoother: Any = None,
         require_bands: Sequence[Sequence[float]] | None = None,
+        band_snr_method: str = "unbinned",
         meta: Mapping[str, Any] | None = None,
     ) -> SpectrumPair:
         """Pair the two and select the band.
@@ -372,11 +381,18 @@ class SpectrumPair:
         of at least ``threshold``, or the pair is rejected (``band`` is
         ``None``). It is the published Magna criterion, and
         ``[snr] assert_bandwidths`` with ``[snr] bands`` turns it on in the
-        configuration. See :func:`band_snr` for how the ratio in each band is
-        measured. Every required band and its ratio are recorded in
-        ``meta["required_band_snr"]``, and the ones that failed in
+        configuration. ``band_snr_method`` chooses the spectra the ratio in
+        each band is measured on: ``"unbinned"``, the default and what 0.1.1
+        did, or ``"binned"``, the smoothed spectra the band search reads. Both
+        go through :func:`band_snr`. Every required band and its ratio are
+        recorded in ``meta["required_band_snr"]``, and the ones that failed in
         ``meta["failed_bands"]``.
         """
+        if band_snr_method not in BAND_SNR_METHODS:
+            raise ValueError(
+                f"band_snr_method={band_snr_method!r} is not one of "
+                f"{', '.join(map(repr, BAND_SNR_METHODS))}"
+            )
         floor = max(_resolution_floor(signal), _resolution_floor(noise))
 
         noise_amp = np.asarray(noise.amp, dtype=np.float64)
@@ -458,8 +474,13 @@ class SpectrumPair:
         )
         gate: list[list[float]] = []
         failed: list[list[float]] = []
+        if band_snr_method == "binned":
+            gate_freq, gate_signal = binned_signal.freq, binned_signal.amp
+            gate_noise = binned_noise.amp
+        else:
+            gate_freq, gate_signal, gate_noise = signal.freq, signal.amp, noise_amp
         for low, high in required:
-            ratio = band_snr(signal.freq, signal.amp, noise_amp, low, high)
+            ratio = band_snr(gate_freq, gate_signal, gate_noise, low, high)
             gate.append([low, high, ratio])
             # NaN, from a band with no frequencies in it, fails: a band the
             # record cannot show is not a band it shows signal in.
@@ -498,6 +519,7 @@ class SpectrumPair:
             "rotation_space": rotation_space,
             "smoother": _strategy_record(smoother),
             "require_bands": [[low, high] for low, high in required] or None,
+            "band_snr_method": band_snr_method,
         }
         if required:
             recorded["required_band_snr"] = gate

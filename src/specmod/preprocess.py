@@ -292,7 +292,7 @@ def with_theoretical_picks(
     otime: UTCDateTime,
     p: float | None = None,
     s: float | None = None,
-    dmetric: str = "repi",
+    dmetric: str | None = None,
 ) -> Stream:
     """A copy of ``st`` with P and S arrivals from average velocities [km/s].
 
@@ -300,11 +300,14 @@ def with_theoretical_picks(
     ``[windows] p_velocity`` and ``s_velocity`` (5.9 and 2.9 as shipped).
     ``dmetric`` names the distance the travel time is computed over —
     ``"repi"`` or ``"rhyp"``, in kilometres — which :func:`with_distance` must
-    have set already. No configuration setting chooses it.
+    have set already. It defaults to ``[windows] arrival_distance``
+    (``"repi"`` as shipped), which is independent of ``[geometry]
+    distance_measure``.
     """
     windows = load_config().config.windows
     p = windows.p_velocity if p is None else p
     s = windows.s_velocity if s is None else s
+    dmetric = windows.arrival_distance if dmetric is None else dmetric
     out = st.copy()
     for tr in out:
         rel_p = tr.stats[dmetric] / p

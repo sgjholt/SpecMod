@@ -147,6 +147,28 @@ class TestTheConfigurationIsRead:
         # S = P + (P - otime) * ratio = 10 + 10 * 2 = 30 s after the origin.
         assert st[0].stats["s_time"] - st[0].stats.starttime == pytest.approx(30.0)
 
+    def test_arrival_distance_chooses_the_distance_arrivals_are_timed_over(
+        self,
+    ) -> None:
+        st = _stream()
+        otime = st[0].stats["otime"]
+        with config.using():
+            epicentral = pre.with_theoretical_picks(st, otime)
+        with config.using(windows={"arrival_distance": "rhyp"}):
+            hypocentral = pre.with_theoretical_picks(st, otime)
+        assert epicentral[0].stats["s_time"] - otime == pytest.approx(59.0 / 2.9)
+        assert hypocentral[0].stats["s_time"] - otime == pytest.approx(60.0 / 2.9)
+
+    def test_the_geometry_measure_does_not_move_arrivals(self) -> None:
+        """Weighting and arrivals are separate settings, so one cannot drag the
+        other: a study weighting hypocentrally still times arrivals over the
+        distance it asked for."""
+        st = _stream()
+        otime = st[0].stats["otime"]
+        with config.using(geometry={"distance_measure": "rhyp"}):
+            got = pre.with_theoretical_picks(st, otime)
+        assert got[0].stats["s_time"] - otime == pytest.approx(59.0 / 2.9)
+
     def test_an_argument_still_wins(self) -> None:
         st = _stream()
         otime = st[0].stats["otime"]
@@ -161,8 +183,10 @@ class TestTheConfigurationIsRead:
             picked = pre.with_theoretical_picks(st, otime)
             sig = pre.s_window(picked)
             _, noise_end = _window(pre.get_noise_p(picked, sig))
-        assert picked[0].stats["s_time"] - otime == pytest.approx(59.0 / 3.4)
-        assert picked[0].stats["p_time"] - noise_end == pytest.approx(0.5)
+        # Hypocentral (60 km): the paper timed arrivals over rhyp.
+        assert picked[0].stats["s_time"] - otime == pytest.approx(60.0 / 3.4)
+        # To within a sample: the trim snaps the window end onto the 100 Hz grid.
+        assert picked[0].stats["p_time"] - noise_end == pytest.approx(0.5, abs=0.01)
 
 
 class TestRefinePercentiles:
