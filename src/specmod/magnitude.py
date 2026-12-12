@@ -4,8 +4,10 @@ The final step of the Edwards et al. (2010) spectral method. The fit supplies
 ``Omega``, the long-period **displacement** plateau in ``m s`` — ``llpsp`` is
 its base-10 logarithm — and each channel supplies a distance.
 
-    M0 = 4 pi rho beta**3 R_0 (Omega / G(R)) / (Theta F)      [N m]
+    M0 = 4 pi rho beta**3 R_0 (Omega / G(R)) / (Theta F S)    [N m]
     Mw = (2/3) (log10 M0 - 9.1)
+
+``S`` is a station correction, 1 unless :func:`station_moments` is given one.
 
 Units
 -----
@@ -35,7 +37,9 @@ factor is applied.
 
 Use :func:`seismic_moment` and :func:`moment_magnitude` for arrays,
 :func:`station_moments` to append ``m0`` and ``mw`` to a fit table, and
-:func:`event_magnitude` for an event value aggregated over stations.
+:func:`event_magnitude` for an event value aggregated over stations, as the
+mean of station Mw (Holt 2019) or their median (Holt *et al.*, Magna). A
+:class:`LayeredMedium` gives the constants at an event's source depth.
 
 The absolute calibration is unverified — see §4.7 of
 ``docs/REFACTOR_PLAN.md``.
@@ -44,8 +48,9 @@ The absolute calibration is unverified — see §4.7 of
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -53,6 +58,8 @@ from numpy.typing import ArrayLike, NDArray
 from .spreading import PowerLaw, SpreadingModel
 
 __all__ = [
+    "STATISTICS",
+    "LayeredMedium",
     "MediumConstants",
     "MomentMagnitude",
     "event_magnitude",
@@ -63,6 +70,9 @@ __all__ = [
 
 #: Hanks and Kanamori (1979), for ``M0`` in N m. Use 16.1 for dyne cm.
 _HK79_CONSTANT = 9.1
+
+#: How :func:`event_magnitude` aggregates station Mw.
+STATISTICS = ("mean", "median")
 
 
 @dataclass(frozen=True)
@@ -101,6 +111,59 @@ class MediumConstants:
                 f"cubed here, so the error would be a factor of 1e9 in M0 and "
                 f"six magnitude units in Mw."
             )
+
+
+@dataclass(frozen=True)
+class LayeredMedium:
+    """A layered velocity model, giving :class:`MediumConstants` at a depth.
+
+    For a study that takes the medium at each event's source depth rather than
+    one value for all of them, as the Magna paper does with the Western-US
+    model of Herrmann *et al.* (2011). Each layer runs from its top to the next
+    layer's top, and the last continues downward. No model is shipped: its
+    values come from the study.
+    """
+
+    #: Kilometres below the surface, increasing, the first at the surface or
+    #: above it.
+    tops_km: tuple[float, ...]
+    #: Shear-wave velocity of each layer, m/s.
+    velocity: tuple[float, ...]
+    #: Density of each layer, kg/m^3.
+    density: tuple[float, ...]
+    name: str = "layered"
+
+    def __post_init__(self) -> None:
+        n = len(self.tops_km)
+        if not n or len(self.velocity) != n or len(self.density) != n:
+            raise ValueError(
+                f"got {n} layer tops, {len(self.velocity)} velocities and "
+                f"{len(self.density)} densities; each layer needs one of each"
+            )
+        tops = np.asarray(self.tops_km, dtype=np.float64)
+        if np.any(tops[1:] <= tops[:-1]):
+            raise ValueError("layer tops must increase with depth")
+        if tops[0] > 0:
+            raise ValueError(
+                f"the first layer starts at {tops[0]} km, so a source shallower "
+                f"than that has no medium; start it at 0 km or above"
+            )
+        # The checks MediumConstants makes, made once for every layer.
+        for v, rho in zip(self.velocity, self.density, strict=True):
+            MediumConstants(density=rho, velocity=v)
+
+    def at(self, depth_km: float, **fixed: float) -> MediumConstants:
+        """The constants at ``depth_km``; ``fixed`` sets the other fields.
+
+        A depth exactly on a layer top takes the layer below it.
+        """
+        if not np.isfinite(depth_km):
+            raise ValueError(f"source depth must be finite, got {depth_km}")
+        index = int(np.searchsorted(self.tops_km, depth_km, side="right")) - 1
+        index = max(index, 0)
+        return MediumConstants(
+            density=self.density[index], velocity=self.velocity[index], **fixed
+        )
 
 
 def seismic_moment(
@@ -175,6 +238,14 @@ class MomentMagnitude:
     constants: MediumConstants = field(default_factory=MediumConstants)
     spreading_model: str = "power_law"
     distance_measure: str = "rhyp"
+    #: How the station values became ``value``: ``"mean"`` or ``"median"``.
+    statistic: str = "mean"
+    #: Sample standard deviation of the station Mw (``ddof=1``), and its
+    #: standard error, ``std / sqrt(n)``. Both ``nan`` from one station.
+    std: float = float("nan")
+    std_err: float = float("nan")
+    #: Whether station corrections were applied before aggregating.
+    station_corrected: bool = False
     #: Always ``"Mw"``. Carried so the number cannot be read without its scale.
     unit: str = "Mw"
 
@@ -199,12 +270,20 @@ def station_moments(
     spreading: SpreadingModel | None = None,
     distance_measure: str = "rhyp",
     plateau_column: str = "llpsp",
+    station_corrections: Mapping[str, float] | None = None,
 ) -> Any:
     """Per-station ``M0`` and ``Mw`` from a fit table.
 
     Takes a table rather than a :class:`~specmod.staged.StagedFit`, so either
     stage or a flatfile read from disk all work. Returns a copy with ``m0`` and
     ``mw`` appended; the input is not modified.
+
+    ``station_corrections`` maps a station code to a correction ``S`` in
+    ``log10`` units, which divides each ``M0``: ``log10 M0`` falls by ``S``.
+    A key naming two co-sited stations, ``"COY/UT01"``, applies to both. A
+    station the mapping lacks gets no ``M0``, since an uncorrected value in a
+    corrected set is not comparable. The ``station_correction`` column holds
+    what was applied.
     """
     import pandas as pd  # noqa: PLC0415
 
@@ -226,6 +305,12 @@ def station_moments(
             constants=constants,
             spreading=spreading,
         )
+    if station_corrections is not None:
+        lookup = _station_lookup(station_corrections)
+        stations = [_station_code(str(i)) for i in out["id"]]
+        applied = np.array([lookup.get(code, np.nan) for code in stations])
+        m0 = m0 / np.power(10.0, applied)
+        out["station_correction"] = applied
     out["m0"] = m0
     finite = ~np.isnan(m0)
     mw = np.full(len(out), np.nan)
@@ -243,16 +328,29 @@ def event_magnitude(
     distance_measure: str = "rhyp",
     outlier_sigma: float = 2.5,
     min_stations: int = 3,
+    statistic: Literal["mean", "median"] = "mean",
+    station_corrections: Mapping[str, float] | None = None,
 ) -> MomentMagnitude:
-    """Event ``Mw``: the mean of station estimates, after rejecting outliers.
+    """Event ``Mw`` from its station estimates.
 
-    Follows Holt (2019) §2.2 — the sample mean of station magnitudes, excluding
-    anything beyond ``outlier_sigma`` standard deviations, and no event value
-    at all on fewer than ``min_stations``.
+    The defaults follow Holt (2019) §2.2: the sample mean of station
+    magnitudes, excluding anything beyond ``outlier_sigma`` standard
+    deviations, and no event value at all on fewer than ``min_stations``.
+    Rejection is a single pass, not iterated to convergence.
 
-    Averaging in magnitude rather than in ``M0`` makes this a geometric mean of
-    moments. Rejection is a single pass, not iterated to convergence.
+    The Magna paper takes the **median** of station Mw over every station,
+    with ``station_corrections`` applied: pass ``statistic="median"``,
+    ``outlier_sigma=0`` and ``min_stations=1``. Its catalogue reports values
+    from a single station.
+
+    Either way the result carries the standard deviation and standard error of
+    the station values it used. Averaging in magnitude rather than in ``M0``
+    makes the mean a geometric mean of moments.
     """
+    if statistic not in STATISTICS:
+        raise ValueError(
+            f"statistic={statistic!r} is not one of {', '.join(map(repr, STATISTICS))}"
+        )
     medium = constants if constants is not None else MediumConstants()
     model: SpreadingModel = spreading if spreading is not None else PowerLaw()
 
@@ -261,25 +359,32 @@ def event_magnitude(
         constants=medium,
         spreading=model,
         distance_measure=distance_measure,
+        station_corrections=station_corrections,
     )
     contributing = set(getattr(staged, "contributing", ()) or ())
     if contributing:
         table = table[table["id"].isin(contributing)]
+    uncorrected_ids: dict[str, str] = {}
+    if station_corrections is not None:
+        uncorrected = table["station_correction"].isna() & table["m0"].isna()
+        for id in table.loc[uncorrected, "id"]:
+            uncorrected_ids[str(id)] = (
+                f"no station correction for {_station_code(str(id))}"
+            )
     table = table[table["mw"].notna()]
 
     ids = tuple(str(i) for i in table["id"])
     values = table["mw"].to_numpy(dtype=np.float64)
-    if values.size < min_stations:
+    if values.size < max(min_stations, 1):
         raise ValueError(
             f"{values.size} station magnitude(s) available, below "
-            f"min_stations={min_stations}. Fewer than three stations cannot "
-            f"average out the radiation pattern, so the published method "
-            f"declines to report an event value rather than reporting a poor "
-            f"one."
+            f"min_stations={max(min_stations, 1)}. Holt (2019) declines to "
+            f"report an event value from fewer than three stations, which "
+            f"cannot average out the radiation pattern."
         )
 
-    excluded: dict[str, str] = {}
     keep = np.ones(values.size, dtype=bool)
+    rejected: dict[str, str] = {}
     if values.size > 1 and outlier_sigma > 0:
         sigma = float(values.std(ddof=1))
         if sigma > 0:
@@ -287,21 +392,29 @@ def event_magnitude(
             keep = deviation <= outlier_sigma * sigma
             for id, value, kept in zip(ids, values, keep, strict=True):
                 if not kept:
-                    excluded[id] = f"Mw {value:.2f}, beyond {outlier_sigma} sigma"
+                    rejected[id] = f"Mw {value:.2f}, beyond {outlier_sigma} sigma"
 
     if keep.sum() < min_stations:
         # Rejecting below the floor means the scatter, not a few bad stations,
         # is the problem. Report the unrejected set rather than nothing.
         keep = np.ones(values.size, dtype=bool)
-        excluded = {}
+        rejected = {}
+    excluded = {**uncorrected_ids, **rejected}
 
     kept_ids = tuple(i for i, k in zip(ids, keep, strict=True) if k)
     kept_values = values[keep]
-    mean_mw = float(kept_values.mean())
-    m0 = float(np.power(10.0, 1.5 * mean_mw + _HK79_CONSTANT))
+    if statistic == "median":
+        event_mw = float(np.median(kept_values))
+    else:
+        event_mw = float(kept_values.mean())
+    m0 = float(np.power(10.0, 1.5 * event_mw + _HK79_CONSTANT))
+    # `ddof=1`, as pandas computes it, which is what the Magna catalogue's
+    # columns are: one station gives no spread rather than a spread of zero.
+    n = kept_values.size
+    std = float(kept_values.std(ddof=1)) if n > 1 else float("nan")
 
     return MomentMagnitude(
-        value=mean_mw,
+        value=event_mw,
         m0=m0,
         stations=kept_ids,
         station_magnitudes=tuple(float(v) for v in kept_values),
@@ -309,4 +422,29 @@ def event_magnitude(
         constants=medium,
         spreading_model=getattr(model, "name", "power_law"),
         distance_measure=distance_measure,
+        statistic=statistic,
+        std=std,
+        std_err=std / math.sqrt(n) if n > 1 else float("nan"),
+        station_corrected=station_corrections is not None,
     )
+
+
+def _station_code(id: str) -> str:
+    """``"STA"`` from ``"NET.STA.LOC.CHA"``; a bare code is returned as it is."""
+    parts = id.split(".")
+    return parts[1] if len(parts) >= 2 else id
+
+
+def _station_lookup(corrections: Mapping[str, float]) -> dict[str, float]:
+    """Each station code to its correction, splitting ``"COY/UT01"`` keys."""
+    lookup: dict[str, float] = {}
+    for key, value in corrections.items():
+        for part in str(key).split("/"):
+            code = part.strip()
+            if code in lookup and lookup[code] != float(value):
+                raise ValueError(
+                    f"station {code!r} has two corrections, {lookup[code]} and "
+                    f"{float(value)}"
+                )
+            lookup[code] = float(value)
+    return lookup

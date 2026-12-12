@@ -18,6 +18,7 @@ event cannot measure an exponent, is §4.7 of ``docs/REFACTOR_PLAN.md``.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from typing import Any, Protocol, runtime_checkable
@@ -163,6 +164,26 @@ class Tabulated:
             raise ValueError("tabulated distances must increase")
         if np.any(d <= 0) or np.any(np.asarray(self.values) <= 0):
             raise ValueError("tabulated distances and values must be positive")
+
+    @classmethod
+    def from_log10(
+        cls,
+        distances_km: Sequence[float],
+        log10_values: Sequence[float],
+        *,
+        name: str = "tabulated",
+    ) -> Tabulated:
+        """A table published as ``log10 G(R)``, as non-parametric inversions are.
+
+        The Magna paper's ``DistanceCorrection.csv`` (Table S3) is one: 18
+        hypocentral-distance nodes, 1 to 400 km, ``log10 G`` 0.009 at 1 km.
+        """
+        values = tuple(float(10.0**v) for v in log10_values)
+        return cls(
+            distances_km=tuple(float(d) for d in distances_km),
+            values=values,
+            name=name,
+        )
 
     def __call__(self, distance_km: ArrayLike) -> NDArray[np.float64]:
         r = _as_distance(distance_km)
