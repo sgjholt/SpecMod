@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 import matplotlib.pyplot as plt
 import numpy as np
 import obspy
+from obspy.signal.rotate import rotate_ne_rt
 from scipy.integrate import cumulative_trapezoid
 
 from . import picks as pk
@@ -166,6 +167,141 @@ def with_distance(
         tr.stats["rhyp"] = np.sqrt((odep + (stelv / 1000)) ** 2 + tr.stats["repi"] ** 2)
 
     return out
+
+
+#: What :func:`to_radial_transverse` can keep: one rotated component, or both.
+COMPONENTS = ("R", "T", "RT")
+
+#: Codes read as north and east when no inventory azimuth is available.
+_CODE_AZIMUTH = {"N": 0.0, "E": 90.0}
+
+
+def to_radial_transverse(
+    st: Stream,
+    inventory: Inventory | None = None,
+    *,
+    component: str | None = None,
+) -> Stream:
+    """The horizontals of ``st`` rotated to radial and transverse, as a new stream.
+
+    Each station's two horizontals are rotated in the horizontal plane by the
+    azimuths the ``inventory`` gives them, so a sensor labelled 1/2, or N/E
+    but not pointing at 0 and 90 degrees, comes out correct without a
+    vertical. Without an inventory, or for a channel the inventory gives no
+    azimuth, a code of N or E is taken at 0 or 90 degrees, and anything else
+    is refused rather than guessed. The rotation is then ObsPy's
+    ``rotate_ne_rt`` by each trace's ``back_azimuth``, which
+    :func:`with_distance` sets.
+
+    ``component`` is ``"R"``, ``"T"`` or ``"RT"``, and defaults to
+    ``[windows] component`` (``"T"`` as shipped). Verticals are dropped. The
+    rotated traces carry their channel code with the last letter replaced, so
+    ``HHN`` and ``HHE`` become ``HHR`` and ``HHT``, and keep every other stat,
+    the distances and picks included.
+
+    A station with only one horizontal, or two that are nearly parallel, is
+    left out with a warning naming it: rotating it would invent a component.
+    The two are cut to their common time span first, and must share a
+    sampling rate.
+    """
+    if component is None:
+        component = load_config().config.windows.component
+    if component not in COMPONENTS:
+        raise ValueError(
+            f"component={component!r} is not one of {', '.join(map(repr, COMPONENTS))}"
+        )
+
+    groups: dict[tuple[str, str, str, str], list[Trace]] = {}
+    for tr in st:
+        if tr.stats.channel[-1:] in ("Z", "3"):
+            continue
+        key = (
+            tr.stats.network,
+            tr.stats.station,
+            tr.stats.location,
+            tr.stats.channel[:-1],
+        )
+        groups.setdefault(key, []).append(tr)
+
+    out = obspy.Stream()
+    for (network, station, location, prefix), traces in sorted(groups.items()):
+        label = f"{network}.{station}.{location}.{prefix}?"
+        if len(traces) != 2:
+            warnings.warn(
+                f"{label}: {len(traces)} horizontal(s), not two, so it is not "
+                f"rotated and is left out",
+                stacklevel=2,
+            )
+            continue
+        first, second = (tr.copy() for tr in traces)
+        if first.stats.sampling_rate != second.stats.sampling_rate:
+            raise ValueError(
+                f"{label}: the horizontals are sampled at "
+                f"{first.stats.sampling_rate} and {second.stats.sampling_rate} Hz"
+            )
+        for tr in (first, second):
+            if "back_azimuth" not in tr.stats:
+                raise ValueError(
+                    f"{tr.id} has no back_azimuth; set it with with_distance"
+                )
+        start = max(first.stats.starttime, second.stats.starttime)
+        end = min(first.stats.endtime, second.stats.endtime)
+        if end <= start:
+            warnings.warn(
+                f"{label}: the horizontals do not overlap in time, so it is left out",
+                stacklevel=2,
+            )
+            continue
+        first.trim(start, end, nearest_sample=False)
+        second.trim(start, end, nearest_sample=False)
+        n = min(first.stats.npts, second.stats.npts)
+        az1, az2 = (_horizontal_azimuth(tr, inventory) for tr in (first, second))
+        if abs(np.sin(np.radians(az2 - az1))) < 0.5:
+            warnings.warn(
+                f"{label}: horizontals at {az1:.1f} and {az2:.1f} degrees are "
+                f"within 30 degrees of parallel, so it is left out",
+                stacklevel=2,
+            )
+            continue
+
+        h1 = np.asarray(first.data[:n], dtype=np.float64)
+        h2 = np.asarray(second.data[:n], dtype=np.float64)
+        # Each horizontal is the projection of (N, E) onto its own azimuth:
+        # h = N cos(az) + E sin(az). Two of them determine N and E.
+        a1, a2 = np.radians(az1), np.radians(az2)
+        basis = np.array([[np.cos(a1), np.sin(a1)], [np.cos(a2), np.sin(a2)]])
+        north, east = np.linalg.solve(basis, np.vstack([h1, h2]))
+        radial, transverse = rotate_ne_rt(
+            north, east, float(first.stats["back_azimuth"]) % 360.0
+        )
+
+        for letter, data in (("R", radial), ("T", transverse)):
+            if letter not in component:
+                continue
+            tr = first.copy()
+            tr.data = np.ascontiguousarray(data)
+            tr.stats.channel = f"{prefix}{letter}"
+            out.append(tr)
+    return out
+
+
+def _horizontal_azimuth(tr: Trace, inventory: Inventory | None) -> float:
+    """The azimuth of a horizontal, from the inventory or else its code."""
+    if inventory is not None:
+        try:
+            orientation = inventory.get_orientation(tr.id, datetime=tr.stats.starttime)
+        except Exception:  # ObsPy raises a bare Exception when nothing matches
+            orientation = {}
+        azimuth = orientation.get("azimuth")
+        if azimuth is not None:
+            return float(azimuth)
+    code = tr.stats.channel[-1:]
+    if code in _CODE_AZIMUTH:
+        return _CODE_AZIMUTH[code]
+    raise ValueError(
+        f"{tr.id}: no azimuth in the inventory, and {code!r} is not N or E, so "
+        f"its orientation is unknown"
+    )
 
 
 def get_station_loc_from_inventory(

@@ -52,6 +52,11 @@ now changes the cut; the Magna study's `s_velocity = 3.4` and
 argument of `s_window` and `p_window`, and before it no caller could change
 the percentiles.
 
+**New: `preprocess.to_radial_transverse`.** It rotates each station's
+horizontals to radial and transverse, using the inventory azimuths, so 1/2
+sensors and misoriented N/E sensors need no vertical. It keeps the component
+`[windows] component` names: `"T"` as shipped, `"R"`, or `"RT"` for both.
+
 **A setting that no code reads is refused.** `load_config`, `config.using`
 and `specmod config show` raise `ValueError` when a file, the environment or
 an argument sets one of the settings in `specmod.config.sections.UNREAD` to a

@@ -79,6 +79,11 @@ class WindowsConfig:
     #: the other.
     arrival_distance: Literal["repi", "rhyp"] = "repi"
 
+    #: Which rotated horizontal :func:`specmod.preprocess.to_radial_transverse`
+    #: keeps: ``"T"`` (transverse), ``"R"`` (radial) or ``"RT"`` (both). SH on
+    #: the transverse is what the S-wave methods here are built for.
+    component: Literal["R", "T", "RT"] = "T"
+
     #: Used when an S pick is missing: s_time = p_time + emergency_ratio * (p - o).
     emergency_ratio: float = 1.7
 
