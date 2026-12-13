@@ -6,8 +6,10 @@ maps channel ids to pairs.
 - **Configuration is an argument.** Every function here takes its settings as
   parameters.
 - **Nothing mutates.** Each step returns a new object.
-- **The pieces are separable.** The binning, the Parseval rescale, the
-  interpolation and the band search are module-level functions over arrays.
+- **The pieces are separable.** Automated logic for frequency binning,
+  spectral amplitude rescaling, frequency-amplitude interpolation, and maximum
+  bandwidth identification are module-level functions that operate over whole
+  arrays.
 """
 
 from __future__ import annotations
