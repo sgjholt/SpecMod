@@ -63,9 +63,10 @@ does not start early enough, so it can be shorter than the signal window.
 Each trace carries two window records: `wstart`/`wend`, what the trace holds,
 and `wstart_requested`/`wend_requested`, what the cut asked for. They differ on
 every truncated noise trace, and by up to half a sample on signal traces, where
-`trim` snaps to sample boundaries. [§6](#6-noise-rescaling-and-rotation)
-corrects the resulting difference in resolution, and `SpectrumPair` carries a
-`resolution_floor` because the two spectra need not share a frequency axis.
+`trim` snaps to sample boundaries. The noise amplitudes are rescaled for the
+difference in window length ([§6, Rescaling](#rescaling)), and the selected
+band starts no lower than the lowest frequency both windows resolve
+([§7, Resolution floor](#resolution-floor)).
 
 <a id="3-spectral-estimation"></a>
 
@@ -188,8 +189,8 @@ $$A_{\text{noise}} \leftarrow A_{\text{noise}} \sqrt{N_{\text{signal}} / N_{\tex
 
 and interpolated onto the signal's frequency axis. `np.interp` does not
 extrapolate: below the noise window's lowest frequency it repeats the edge
-value. The resolution floor in [§7](#7-signal-to-noise-and-bandwidth) keeps
-the selected band out of that region.
+value. The selected band never opens below the noise window's lowest
+frequency ([§7, Resolution floor](#resolution-floor)).
 
 ### Raising the noise level
 
@@ -267,17 +268,20 @@ high-SNR peak, `peak` and `widest` return disjoint bands. The selector is
 recorded in the configuration stamp on every output.
 
 An automatic selector returns nothing, not a band plus a flag, when no band
-survives. The resolution floor and the Nyquist ceiling can also reject a pair
-outright.
+survives. The two limits below can also reject a pair outright.
 
-**Resolution floor.** The band is clamped to
+### Resolution floor
+
+The low edge of the band is clamped to
 
 $$f_{\text{low}} \ge \max\bigl(\min f^{\text{signal}},\; \min f^{\text{noise}}\bigr)$$
 
 excluding the region where the noise is `np.interp`'s repeated edge value. Set
 `snr.resolution_floor = false` to turn it off.
 
-**Nyquist ceiling.** Approaching Nyquist, signal and noise roll off into the
+### Nyquist ceiling
+
+Approaching Nyquist, signal and noise roll off into the
 anti-alias filter together, so $R_i$ can stay above $R_{\min}$ where neither
 is informative. The ceiling is
 
@@ -285,7 +289,8 @@ $$f_{\text{high}} \le \tfrac{1}{2} f_s \cdot \phi$$
 
 where $\phi$ is `[snr] max_nyquist_fraction`, unset by default. It is a
 fraction because the roll-off moves with the sampling rate. It applies after
-the selector and the floor, to every selector including `fixed`. On the PNR
+the band selector and the resolution floor, to every selector including
+`fixed`. On the PNR
 event, $\phi = 0.8$ moves 10 of 28 bands and changes the fitted corner
 frequency by a median of 16%. The [tutorial](tutorial/specmod-tutorial.ipynb)
 compares it with raising $R_{\min}$.

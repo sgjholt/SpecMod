@@ -2,9 +2,10 @@
 
 A recorded noise window can understate the noise underneath a strong signal,
 which widens the selected band, particularly at the low end where ``Omega`` is
-read. Each model here takes the frequencies, the noise and the signal and
-returns a multiplicative factor for the noise; the factor is applied to both
-the binned and the unbinned noise. :data:`NOISE_MODELS` maps names to
+read. Each model here takes the frequencies, the noise amplitudes and the
+signal amplitudes, and returns a factor per frequency by which the noise
+amplitudes are multiplied, in both the log-binned and the unbinned noise
+spectrum. :data:`NOISE_MODELS` maps names to
 implementations and :func:`get_noise_model` resolves one.
 
 ``boost``
@@ -145,8 +146,8 @@ def _lift(
         n  >=  ln(signal / noise) / -ln(sample)
 
     so the exponent is the minimum of that expression over the bins with
-    ``sample < 1``, the ones the lift raises. It is used exactly, so the result
-    is continuous in the input.
+    ``sample < 1``, the ones that dividing by ``sample ** n`` raises. It is
+    used exactly, so the result is continuous in the input.
 
     ``inc`` and ``max_iter`` are accepted and ignored.
     """

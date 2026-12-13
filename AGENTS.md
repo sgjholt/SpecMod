@@ -93,7 +93,8 @@ Each page, section and docstring opens with what the thing does, and reads on
 its own: most readers see only the section they looked up. Name what a thing
 operates on and produces (frequency bins, spectral amplitudes) rather than an
 internal shorthand defined elsewhere ("the lift", "the floor", "the band
-search"). Keep inputs,
+search"). Where a term needs more than a few words, link to the section that
+explains it rather than explaining it again. Keep inputs,
 outputs, equations, parameters, defaults, assumptions and limits. A design
 decision that changes how someone uses the code gets one plain sentence where
 it applies.

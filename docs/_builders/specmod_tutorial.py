@@ -1104,7 +1104,7 @@ the reason and the level it matched at.
 
 `require_pass` drops a station whose stage-1 fit failed `pass_fitting`: a
 value within 1% of a bound, or an uncertainty that reaches one. Only `leastsq`
-reports uncertainties, so only it applies the second test.
+reports uncertainties, so only `leastsq` fits can fail on uncertainty.
 """)
 
 
