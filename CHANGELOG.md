@@ -9,6 +9,46 @@ release could have this problem — every later one has a real predecessor tag �
 so leave subsequent headings as generated. release-please only prepends to this
 file, so this edit survives. -->
 
+## [0.9.0](https://github.com/sgjholt/SpecMod/compare/v0.8.1...v0.9.0) (2026-12-13)
+
+
+### ⚠ BREAKING CHANGES
+
+* **config:** a configuration that sets a setting in sections.UNREAD to a non-default value no longer loads, and one that set assert_bandwidths or a [windows] value now changes the result. docs/upgrading.md lists both.
+
+### Features
+
+* **acquire:** fetch a whole catalogue, with each hypocentre taken from the catalogue ([8a2a617](https://github.com/sgjholt/SpecMod/commit/8a2a61771f4c9a1f217ef5ab8223c4bd122c1e26))
+* **config:** apply the three-band SNR gate, read [windows], and refuse settings nothing reads ([11dee2f](https://github.com/sgjholt/SpecMod/commit/11dee2f88e64baf3e1209da3ecf827225c6b1866))
+* **config:** choose how the band gate measures SNR, and time arrivals over their own distance ([1114a98](https://github.com/sgjholt/SpecMod/commit/1114a98f59d61812eff0a89191a7cb52702c5e8b))
+* **magnitude:** median event Mw with its spread, station corrections, and a layered medium ([59eaafa](https://github.com/sgjholt/SpecMod/commit/59eaafa29e2474f31517f0fba55b52e93a03e4cd))
+* **magnitude:** take V_S and rho at each source depth from a layered model ([39882fe](https://github.com/sgjholt/SpecMod/commit/39882fe64916a4a6f1a56a15d8c4659295268f1b))
+* **preprocess:** rotate horizontals to radial and transverse by their inventory azimuths ([eca632e](https://github.com/sgjholt/SpecMod/commit/eca632e585bdf64593dbbfd7fb0f282c09e82d0d))
+* **studies:** a resumable batch runner for the Magna reproduction ([191cfd5](https://github.com/sgjholt/SpecMod/commit/191cfd5f1ee48785dbdc767665ac674670a558c1))
+* **studies:** compare each Magna event's Mw with the published catalogue ([ecbe83f](https://github.com/sgjholt/SpecMod/commit/ecbe83f8442337274fdb9b15d0e22a918b532dd2))
+
+
+### Bug Fixes
+
+* **preprocess:** keep ObsPy's duplicate-epoch warning out of the rotation ([a513dce](https://github.com/sgjholt/SpecMod/commit/a513dce3afd1a470d1b6d99448ece92b67b3c4a6))
+
+
+### Documentation
+
+* **core:** reword the separable-pieces bullet in the collection docstring ([3722552](https://github.com/sgjholt/SpecMod/commit/3722552f4edfdc28bc0a2bc56652889465377d9d))
+* **core:** say band selection in the collection docstring ([ef7e92b](https://github.com/sgjholt/SpecMod/commit/ef7e92bdd850c11909e66b963014d788853ef5e9))
+* cut narrative and history from the guides, docstrings and comments ([71af9a2](https://github.com/sgjholt/SpecMod/commit/71af9a2d894ea021e62574639addf1952c1f268c))
+* each section reads on its own, without internal shorthand ([73fbce3](https://github.com/sgjholt/SpecMod/commit/73fbce381d659ec8d4de427a22ce5b9ba239ada7))
+* link to the section that explains a term instead of shorthand ([9da9c5a](https://github.com/sgjholt/SpecMod/commit/9da9c5afc21779314575fbb2811d8fa18f09b5ab))
+* make each section read on its own, linking terms to where they are defined ([b8c2414](https://github.com/sgjholt/SpecMod/commit/b8c24142d7d5f89195bf0e6637dba73c02c0e3f2))
+* **plan:** check the Magna plan against the manuscript ([963a2ae](https://github.com/sgjholt/SpecMod/commit/963a2aeb0dd723c4f7e669c97cbf86586ce0109c))
+* **plan:** fold in what the R1 manuscript settles about the Magna run ([0122524](https://github.com/sgjholt/SpecMod/commit/0122524a28c5047a18a5bf05ff551a3ce5829f52))
+* **plan:** mark the Magna gaps the open PRs close ([044089b](https://github.com/sgjholt/SpecMod/commit/044089bb4640898a99d14cf38365edf7e4424257))
+* **plan:** plan the Magna reproduction run, and record the gaps it found ([8397758](https://github.com/sgjholt/SpecMod/commit/8397758f7d40f53fb941e3f16f8bfdc156ae39d3))
+* **plan:** plan the Magna stages against the committed reference files ([5abaad2](https://github.com/sgjholt/SpecMod/commit/5abaad26c0c698849382182068f63afc504700c9))
+* **plan:** point the Magna plan at [#61](https://github.com/sgjholt/SpecMod/issues/61) now that it holds the rotation ([d4d54b7](https://github.com/sgjholt/SpecMod/commit/d4d54b775c5011fa27afc24ef7f7ff3b40ca2f16))
+* **plan:** use the transverse only, fetch the horizontals, and record the rotation gap ([df2f6bc](https://github.com/sgjholt/SpecMod/commit/df2f6bc1b56e9cf583b4d0d6704176319cea4692))
+
 ## [0.8.1](https://github.com/sgjholt/SpecMod/compare/v0.8.0...v0.8.1) (2026-11-26)
 
 
