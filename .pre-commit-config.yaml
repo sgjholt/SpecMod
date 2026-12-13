@@ -40,7 +40,8 @@ repos:
       # `studies/magna_2020/reference/` holds a paper's published values,
       # byte for byte: Windows line endings, a byte-order mark and a missing
       # final newline are part of what was published, and its tests pin each
-      # file's hash.
+      # file's hash. `studies/magna_2020/model/WUS.model96` is a velocity
+      # model copied the same way, trailing spaces and all.
       #
       # The two vendored directories under `docs/_static/` are excluded for
       # both reasons at once. Their `.woff2` files are binary, and the licences
@@ -48,7 +49,7 @@ repos:
       # `trailing-whitespace` edited Merriweather's OFL the first time it was
       # staged, which is a licence rewritten to satisfy a linter.
       - id: end-of-file-fixer
-        exclude: &verbatim '(\.spec$|^docs/_static/(fonts|katex)/|^studies/magna_2020/reference/)'
+        exclude: &verbatim '(\.spec$|^docs/_static/(fonts|katex)/|^studies/magna_2020/(reference/|model/WUS\.model96$))'
       - id: trailing-whitespace
         exclude: *verbatim
       - id: mixed-line-ending
