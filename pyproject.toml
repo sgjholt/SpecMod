@@ -236,7 +236,7 @@ testpaths = ["tests"]
 addopts = "-ra --strict-markers --strict-config"
 markers = [
     "dataset: requires a downloaded dataset (deselect with '-m \"not dataset\"')",
-    "notebook: executes the tutorial notebook; needs a Jupyter kernel and ~40s",
+    "notebook: executes a notebook; needs a Jupyter kernel and ~40s",
     "slow: long-running test",
 ]
 filterwarnings = [
