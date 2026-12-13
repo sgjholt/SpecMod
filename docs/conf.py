@@ -85,8 +85,10 @@ katex_css_path = "katex/katex.min.css"
 #: from any built page, so neither has a URL to keep.
 #: `notebooks/` holds the long-form transform comparison;
 #: `choosing-a-transform.md` is the published page and carries the same
-#: measurements, so building the notebook too would duplicate it.
-#: `_builders/` holds the scripts that write both notebooks — the tutorial's
+#: measurements, so building the notebook too would duplicate it. It also holds
+#: the Magna stage-4 comparison, which reads a run's results that a docs build
+#: does not have.
+#: `_builders/` holds the scripts that write every notebook — the tutorial's
 #: included — and is source, not documentation.
 #: `notes/` *is* included: `choosing-a-transform.md` links to it for a
 #: per-trace table, so excluding it broke that link.

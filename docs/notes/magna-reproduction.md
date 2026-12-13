@@ -286,9 +286,19 @@ uv run python studies\magna_2020\process.py --study studies\magna_2020_paper.tom
     --events D:\magna\events --out D:\magna\results --workers 6
 ```
 
-The comparison scripts (G5, and stage 4's against `CombinedCatalogFinal.csv`)
-are not written yet; stage 4 needs #62's `event_magnitude` over
-`results\fits\*.parquet`.
+Stage 4 is `docs/notebooks/magna-mw-comparison.ipynb`, built by
+`docs/_builders/magna_mw_comparison.py` on `studies/magna_2020/compare_mw.py`.
+It reads `results\fits\*.parquet`, computes each event's Mw as the paper
+does, and compares it with `median_mw_direct` and `count_mw_direct`, over
+whatever subset of events the run fitted:
+
+```powershell
+$env:MAGNA_RESULTS = "D:\magna\results"
+uv run jupyter lab docs\notebooks\magna-mw-comparison.ipynb
+```
+
+Not yet published: `conf.py` excludes `notebooks/**`, and a docs build would
+need the run's results. The G5 comparison script is not written yet.
 
 What the scripts get right on Windows, and any new one must too:
 

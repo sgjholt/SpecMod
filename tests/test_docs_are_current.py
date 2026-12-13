@@ -90,7 +90,8 @@ BUILDERS = ROOT / "docs" / "_builders"
 
 #: Where notebooks live. Two directories, because the tutorial is published and
 #: executed and reads ``tutorial/data/events/`` through paths relative to
-#: itself, while the transform comparison is neither published nor executed.
+#: itself, while the transform comparison and the Magna stage-4 comparison are
+#: not published.
 NOTEBOOK_DIRS = [ROOT / "docs" / "notebooks", ROOT / "tutorial"]
 
 
