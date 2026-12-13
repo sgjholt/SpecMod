@@ -33,13 +33,9 @@ jackknife confidence intervals, the F-test for spectral lines, and coherence.
    uniform  1.010        1.009    --             0.995
    ======== ============ ======== ============== ==============
 
-   The bias is modest, +/-15%, it is the *same* under either weighting, and it
-   tracks the summed taper envelope almost exactly — compare against the
-   ``taper^2`` column. That is simply the taper weighting the middle of the
-   record more than the ends, and it applied equally to ``mtspec``, which uses
-   the same tapers. It is therefore present in pre-refactor results rather than
-   introduced here, and nothing is silently corrected — see
-   ``docs/REFACTOR_PLAN.md`` §5.2.6.
+   The bias, +/-15%, is the same under either weighting and tracks the summed
+   taper envelope (the ``taper^2`` column). ``mtspec`` used the same tapers.
+   Nothing corrects it; see ``docs/REFACTOR_PLAN.md`` §5.2.6.
 
    It matters for the published workflow specifically: refining the window to
    the 1st-99th percentiles of cumulative energy trims the quiet lead-in while
@@ -197,13 +193,10 @@ class MultitaperEstimator:
     ----------
     time_bandwidth
         The time-bandwidth product ``NW``. Larger values reduce variance and
-        leakage at the cost of frequency resolution. In the pre-refactor code
-        this was the literal ``3`` passed positionally to ``mtspec``, with no
-        way to configure it.
+        leakage at the cost of frequency resolution.
     n_tapers
         Number of DPSS tapers. Must not exceed ``2*NW - 1``, beyond which the
-        tapers are poorly concentrated and add leakage rather than reducing
-        variance; exceeding it raises rather than silently degrading.
+        tapers are poorly concentrated; exceeding it raises.
     adaptive
         Apply Thomson's adaptive weighting. When ``False``, tapers are averaged
         with equal weight.
@@ -251,20 +244,13 @@ class MultitaperEstimator:
     normalize_to_variance
         Rescale the whole spectrum so it integrates to the record's variance,
         as Prieto's ``multitaper`` package does (``mtspec.py``: ``sscal =
-        xvar / (sum(spec)*df)``). ``mtspec`` wrapped the same lineage, so
-        **enable this when reproducing pre-refactor results.**
+        xvar / (sum(spec)*df)``). **Enable it to reproduce ``mtspec``-era
+        results.**
 
-        Off by default because it costs you a diagnostic. With it on,
-        ``Spectrum.energy()`` returns the input energy whatever else is wrong,
-        so it can no longer tell you whether the normalisation is sound — the
-        one check that would catch a mis-scaled spectrum always passes. Left
-        off, ``energy()`` is a live measurement of your own record.
-
-        It is a calibration, not a derivation: a single scalar chosen to force
-        the integral, which is why it cannot change spectral *shape*. Total
-        power comes out right and the shape absorbs whatever error remains, so
-        it does not make the long-period level position-independent — see the
-        warning above, and ``center`` for something that does.
+        With it on, ``Spectrum.energy()`` returns the input energy by
+        construction. It is a single scalar, so it does not change spectral
+        shape or make the long-period level position-independent; ``center``
+        does that.
     """
 
     time_bandwidth: float = 3.0

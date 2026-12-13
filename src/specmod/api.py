@@ -5,13 +5,9 @@ exported here follows the deprecation policy in ``CONTRIBUTING.md``: one minor
 version of ``DeprecationWarning`` before a removal or a signature change, even
 while SpecMod is ``0.x``.
 
-The point of the module is containment. SpecMod's internals are still being
-refactored and its own documentation warns of breaking changes at every ``0.x``
-release; downstream packages import *this* and nothing else, so an internal
-rename costs a line here instead of a release there.
+Downstream packages import this module and nothing else.
 
-Five properties hold for everything below, and they are what make the surface
-usable from a service that owns its own IO and has to be able to replay a job:
+Five properties hold for everything below:
 
 1. **Path-free.** Every function takes in-memory data — arrays, or ObsPy
    objects. None of them opens a file. Convenience wrappers that take paths
@@ -355,7 +351,8 @@ def fit_spectrum(
         from configuration, which is what :class:`specmod.fitting.FitSpectra`
         does — so a single-spectrum fit here matches the same station's fit in
         an event run. Naming it explicitly is what makes the call reproducible
-        somewhere else, and the default matters: on the 28 PNR windows lmfit's
+        somewhere else, and the default matters: on the 28
+        :data:`PNR <specmod.datasets.PNR_2019>` windows lmfit's
         own default returns a negative corner frequency on one station where
         the configured ``powell`` does not.
     weight_method

@@ -1,69 +1,43 @@
 """The two-stage event fit, and the channel selection that feeds it.
 
-Fitting a source model to one spectrum is not a unique inversion. The source
-corner and the path attenuation trade off against each other on the falling
-limb, and two minimisers can reach the same reduced chi-squared at corner
-frequencies differing by tens of percent — a factor of several in stress drop,
-which scales as ``fc**3``. On the 28 PNR windows, Powell and ``leastsq`` land
-at 21.26 Hz and 14.75 Hz on one station at redchi 0.0259 against 0.0254.
-
-That is not resolvable from one spectrum by any minimiser, and the published
-workflow does not try. ``f_c`` belongs to the **source**: every station sees
-the same rupture, so there is one value of it for the event. ``t*`` belongs to
-the **path**, and every station has a different one. So a station whose ``t*``
-came out too high returns a corner that is too high, and the next station's
-error does not point the same way. Averaging over the ensemble is not
-cosmetic smoothing — it uses the fact that the quantity being averaged is
-common to all of them while the contaminating one is not.
+Fitting a source model to one spectrum does not determine the corner
+frequency: ``f_c`` and the path attenuation ``t*`` trade off on the falling
+limb, and two minimisers can reach the same reduced chi-squared at ``f_c``
+differing by tens of percent. On the 28 windows of the PNR tutorial event,
+Powell and ``leastsq`` give 21.26 Hz and 14.75 Hz on one station at reduced
+chi-squared 0.0259 and 0.0254. ``f_c`` belongs to the source, so it is common
+to every station; ``t*`` belongs to each path.
 
 The two stages
 --------------
-1. ``Omega``, ``f_c`` and ``t*`` free at every station independently. The
-   output is not the answer; it is N noisy estimates of one number plus N
-   estimates of N different numbers.
-2. The event ``f_c`` — a weighted mean over the stations that survived
-   selection — is held fixed, and every station refits ``Omega`` and ``t*``
-   against a corner it can no longer trade against.
+1. ``Omega`` (the long-period plateau), ``f_c`` and ``t*`` are fitted at every
+   station independently.
+2. The event ``f_c``, a weighted mean over the stations selected by
+   :class:`ChannelSelection`, is held fixed, and every station refits
+   ``Omega`` and ``t*``.
 
-Measured on the same 28 windows, with the same 28 channels contributing to
-both: the two minimisers differ by a factor 1.44 in ``f_c`` at the worst
-station and by **0.4%** on the event value. After stage two they agree to
-0.23% on ``t*`` and 1.7e-3 log10 units on ``Omega``.
-
-"With the same channels contributing" is load-bearing, and is the trap in this
-module. See :attr:`ChannelSelection.require_pass` — comparing two minimisers
-under the default selection compares two different ensembles, and gives 125%
-rather than 0.4%.
-
-Be clear about what that last number is not. Fixing ``f_c`` removes the
-parameter the minimisers were disagreeing about, so of course they then agree.
-What it shows is that the residual two-parameter problem is well conditioned:
-once the corner is pinned, ``Omega`` and ``t*`` are determined by the spectrum
-rather than negotiable. The judgement is concentrated into one number for the
-whole event, and that number came from the ensemble.
+On the 28 :data:`PNR <specmod.datasets.PNR_2019>` windows, with all 28 channels
+contributing to both, the two
+minimisers differ by a factor of 1.44 in ``f_c`` at the worst station and by
+**0.4%** on the event value. After stage two they agree to 0.23% on ``t*``
+and 1.7e-3 log10 units on ``Omega``. Under the default selection the two
+minimisers select different channels and differ by 125%; see
+:attr:`ChannelSelection.require_pass`.
 
 Choosing which channels contribute
 ----------------------------------
-Selection is the part that cannot be automated away, because it is where
-quality control enters. A station with a bad instrument response, a clipped
-record or a pick on the wrong phase produces a corner frequency that is
-confidently wrong, and averaging it in moves the event value for every other
-station.
-
-So the ensemble is chosen by :class:`ChannelSelection`, which reads
-``[fitting]`` and can be overridden per call. The order is fixed and each step
-is recorded with a reason, so ``StagedFit.excluded`` says why any given
-channel is not contributing:
+:class:`ChannelSelection` reads ``[fitting]`` and can be overridden per call.
+The steps run in this order, and ``StagedFit.excluded`` records why each
+dropped channel was dropped:
 
 1. anything not matching ``include`` (when ``include`` is non-empty),
 2. anything matching ``exclude``,
-3. anything whose stage-1 fit failed its bounds, when ``require_pass``,
+3. anything whose stage-1 fit failed ``pass_fitting``, when ``require_pass``,
 4. anything left with no fit at all.
 
-Patterns are shell globs, and they match at whichever level you write them.
-A trace id is ``NET.STA.LOC.CHA``, and a pattern is tried against the whole
-id, against ``NET.STA``, and against each component on its own — so all of
-these do what they look like they do::
+Patterns are shell globs. A trace id is ``NET.STA.LOC.CHA``, and a pattern is
+tried against the whole id, against ``NET.STA``, and against each component on
+its own::
 
     "AQ07"              every channel of that station
     "UR"                every station of that network
@@ -73,12 +47,8 @@ these do what they look like they do::
     "UR.AQ07.00.HHE"    exactly that channel
     "LV.L00[123]..HH?"  a glob over the full id
 
-Writing the station code alone is the common case after quality control —
-a clipped record or a bad response is a property of the instrument, not of one
-component — and needing ``"UR.AQ07.*"`` for it is the kind of detail that gets
-mistyped as ``"AQ07"`` and silently matches nothing. Station and channel codes
-do not collide in practice; where a pattern could match at two levels it
-matches, and :attr:`StagedFit.excluded` records which level it hit.
+Where a pattern could match at two levels it matches, and
+:attr:`StagedFit.excluded` records which level it hit.
 """
 
 from __future__ import annotations
@@ -129,11 +99,8 @@ class WeightModel(Protocol):
 class InverseDistance:
     """Weight by ``1 / distance``, the published choice.
 
-    The nearer station has less path between the source and the sensor, so
-    less of its high-frequency falloff can be attenuation and its corner is the
-    better constrained of the two. That is the argument for it; it is a
-    modelling choice rather than a derivation, which is why this is a registry
-    and not a hardcoded expression.
+    The nearer station has less path between source and sensor, so less of its
+    high-frequency falloff can be attenuation. A modelling choice.
 
     **Which distance is itself a choice**, and at short range not a small one:
     see :mod:`specmod.distance`. ``measure=None`` takes the project-wide
@@ -159,9 +126,7 @@ class InverseDistance:
 class Uniform:
     """Every contributing station counts the same.
 
-    The honest default when the geometry is unknown, and the right one when
-    the stations are at comparable distances — where inverse-distance weighting
-    adds variance without adding information.
+    For unknown geometry, or stations at comparable distances.
     """
 
     name: str = "uniform"
@@ -239,9 +204,7 @@ class ChannelSelection:
     """Which channels contribute to the event value.
 
     Defaults come from ``[fitting]``; pass one of these to override per call.
-    The point of it being a value rather than four arguments is that a
-    selection can be written down, compared and stored — a run that dropped
-    three stations should be able to say so afterwards.
+    A selection can be stored and compared.
     """
 
     include: tuple[str, ...] = ()
@@ -262,14 +225,10 @@ class ChannelSelection:
     #: selection therefore compares two different ensembles: 12.081 Hz from 28
     #: channels against 5.376 Hz from 22, a 125% difference that says almost
     #: nothing about the minimisers. Holding the ensemble fixed with
-    #: ``require_pass=False`` gives 12.081 against 12.029 — 0.4%, which is the
-    #: honest comparison and the number quoted in the module docstring.
+    #: ``require_pass=False`` gives 12.081 against 12.029, 0.4%.
     #:
-    #: Left ``True`` because the flag is doing the right thing when it fires:
-    #: a pinned parameter reports its bound rather than a measurement, and
-    #: averaging that in averages in a constant. But a study comparing
-    #: minimisers, or reporting a corner frequency alongside one fitted
-    #: another way, has to set this ``False`` or account for it.
+    #: A pinned parameter reports its bound, not a measurement. A study
+    #: comparing minimisers sets this ``False``.
     require_pass: bool = True
 
     @classmethod
@@ -353,13 +312,11 @@ def _match(id: str, patterns: Iterable[str]) -> tuple[str, str] | None:
 class StagedFit:
     """The result of :func:`fit_event`: both stages and how they were joined."""
 
-    #: Every station fitted independently. Kept because the spread across it is
-    #: the evidence for how well constrained the event value is, and discarding
-    #: it would leave only a number with no error on it.
+    #: Every station fitted independently. Its spread shows how well
+    #: constrained the event value is.
     stage1: FitSpectra
     #: Every station refitted with the event parameter held fixed. ``None`` when
-    #: no station survived selection, in which case there is nothing to fix it
-    #: to and the honest result is stage one alone.
+    #: no station survived selection.
     stage2: FitSpectra | None
     #: The aggregated value and what produced it.
     parameter: str

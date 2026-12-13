@@ -1,20 +1,16 @@
 # Upgrading
 
-Eight moves are documented here. Most readers porting code want `0.2` to
-`0.3`, which renamed ten functions in `specmod.preprocess` and changed what
-they do with the stream they are given. Four of the moves above it rename
-nothing: they change what a setting does, which one is the default, or which
-fits pass, so the break is in the numbers rather than in the call. `0.6` to
-`0.7` renames files on disk, and comes with a command that does it for you.
-The newest makes settings that used to do nothing take effect, and refuses
-the ones that still do nothing.
+What changes between releases, and what to do about it. Measurements quoted
+here are on PNR, the Mw 2.9 Preston New Road earthquake of 2019 that the
+[tutorial](tutorial/specmod-tutorial.ipynb) processes: 28 horizontal-component windows at 14 stations.
 
 ## From 0.8 to the next release
 
 **Nothing moves unless a configuration sets one of the settings below.** With
 no study file or `specmod.toml`, every result is the same as in 0.8.
 
-**`[snr] assert_bandwidths` is applied.** With it on, a pair is rejected
+**`[snr] assert_bandwidths` is applied.** With it on, a signal-noise
+`SpectrumPair` is rejected
 unless its signal-to-noise ratio is at least `[snr] tolerance` in every band
 of `[snr] bands`. Before, the setting was accepted and did nothing. The ratio
 in each band is the mean unbinned signal amplitude over the mean unbinned
@@ -24,10 +20,13 @@ configuration that turned it on, such as `studies/magna_2020_paper.toml`, now
 selects fewer pairs. Outside configuration, pass `require_bands=[(2, 4), ...]`
 to `SpectrumPair.compare`.
 
-The new `[snr] band_snr_method = "binned"` measures each band on the smoothed
-spectra the band search uses instead. On the PNR windows a band's ratio
+The new `[snr] band_snr_method = "binned"` measures each band on the
+log-binned spectra used to choose the fitting band
+([band selection](processing.md#7-signal-to-noise-and-bandwidth)) instead. On
+the PNR windows a band's ratio
 differs between the two by up to 19%, and no pair changes verdict. The Magna
-study pins `"unbinned"`, which reproduces the paper's selection.
+study file, `studies/magna_2020_paper.toml`, sets `"unbinned"`, which
+reproduces the paper's selection.
 
 **The windowing functions read `[windows]`.** Each argument left unset comes
 from the configuration:
@@ -43,14 +42,13 @@ from the configuration:
 
 `arrival_distance` is new, `"repi"` as shipped, and separate from
 `[geometry] distance_measure`, which weights the event fit. The Magna study
-sets both to `"rhyp"`, because the paper timed arrivals hypocentrally.
+file sets both to `"rhyp"`.
 
 The shipped settings equal the old literal defaults, so a call without a
 configuration cuts the same windows. A configuration that set any of these
-now changes the cut; the Magna study's `s_velocity = 3.4` and
-`noise_shift = 0.5` are the cases that matter. `refine_percentiles` is a new
-argument of `s_window` and `p_window`, and before it no caller could change
-the percentiles.
+now changes the cut, as the Magna study file's `s_velocity = 3.4` and
+`noise_shift = 0.5` do. `refine_percentiles` is a new argument of `s_window`
+and `p_window`.
 
 **New: `preprocess.to_radial_transverse`.** It rotates each station's
 horizontals to radial and transverse, using the inventory azimuths, so 1/2
@@ -73,9 +71,8 @@ which keeps `specmod config freeze` output loadable.
 | `[snr] min_points`, `interpolate_noise`, `rotation_increment` | nothing takes them |
 
 To migrate, delete these keys from your configuration. Acquisition settings
-belong in the file you pass to `specmod fetch`. The Magna study file's
-`[acquire]` table was removed for this reason; `datasets/magna_2020.toml`
-holds the same request.
+belong in the file you pass to `specmod fetch`; `datasets/magna_2020.toml`
+holds the Magna request.
 
 ## From 0.7 to 0.8
 
@@ -110,7 +107,8 @@ stream.merge(method=1)   # or select the segment to keep
 ```
 
 **New: `plot_loss` and `plot_loss_set`** in `specmod.plotting` draw the misfit
-around a fit. The tutorial's *Is the value constrained?* shows both.
+around a fit. The [tutorial](tutorial/specmod-tutorial.ipynb)'s *Is the value constrained?* shows
+both.
 
 **Reading pre-0.7 directory names is kept until 1.0**, not removed in 0.8 as
 the 0.7.0 notes said.
@@ -122,10 +120,6 @@ directory and the files inside it were named by the origin as ObsPy prints it,
 `2019-08-26T07:30:47.000000Z`. They are now named in ISO 8601 basic format,
 `20190826T073047.000000Z`, through `specmod.datasets.path_name`. Nothing in any
 file changes, only names; no result moves.
-
-The old names had two problems. Windows does not allow a colon in a file name,
-so the repository could not be checked out there, and uv 0.13 refuses to build
-a source distribution containing one, which stopped the release.
 
 | | Before 0.7 | From 0.7 |
 |---|---|---|
@@ -158,7 +152,7 @@ to keep is yours to decide.
 **Unmigrated data is still read, until 1.0.** `Event.directory()` looks for the
 new name first and falls back to the old one with a `DeprecationWarning` naming
 the command to run. The fallback is kept through every `0.x` release and goes
-in 1.0. The 0.7.0 release notes said 0.8; that was moved back.
+in 1.0.
 
 **Code that built a path from the origin string** has to call `path_name`
 instead:
@@ -174,9 +168,8 @@ The origin itself is unchanged everywhere it is a time rather than a name:
 `Event.origin`, `datasets/*.toml`, the manifest's `resolved.origin`, and
 `SpectrumSet.event` all keep the extended format.
 
-`0.x` ships breaking changes in minor bumps without a deprecation cycle,
-because shimming an API still being worked out costs more than it protects.
-See [Releasing the software](releasing.md#what-a-version-number-means-while-this-is-0x).
+`0.x` ships breaking changes in minor bumps without a deprecation cycle. See
+[Releasing the software](releasing.md#what-a-version-number-means-while-this-is-0x).
 
 ## From 0.5 to 0.6
 
@@ -185,10 +178,12 @@ They were `multitaper` and `log_bins`. Nothing is renamed; **every result
 changes** unless your configuration already pinned both.
 
 The two do different jobs. The estimator sets the spectrum that is fitted.
-The smoother sets the band the fit is confined to — the signal-to-noise ratio
-and the gate are computed on the smoothed spectra — but **by default the fit
-reads the unsmoothed spectrum inside that band** (`[fitting] fit_bins = false`),
-so the smoother reaches the result only through the band.
+The smoother sets the band the fit is confined to, since the signal-to-noise
+ratio that chooses the band
+([band selection](processing.md#7-signal-to-noise-and-bandwidth)) is computed
+on the smoothed spectra. **By default the fit reads the unsmoothed spectrum
+inside that band** (`[fitting] fit_bins = false`), so the smoother affects the
+result only through the band.
 
 On the 28 PNR channels, each fitted independently on velocity, against the old
 pair:
@@ -213,22 +208,14 @@ estimator = "multitaper"
 method = "log_bins"
 ```
 
-Two things worth knowing:
-
-- **`[fitting] fit_bins = true` fits the smoothed spectrum instead.** Under
-  Konno–Ohmachi that is the same frequencies with the scatter averaged down;
-  on PNR the per-station range becomes −0.25 to +0.15. Neighbouring smoothed
-  points share samples, so they are not independent. The tutorial's *What the
-  fit reads* compares the two.
-- **Published results should pin the version anyway**, but this is the release
-  that shows why: a re-run under 0.6 of an analysis done under 0.5 will not
-  reproduce it, and nothing in the call changed to warn you.
+**`[fitting] fit_bins = true` fits the smoothed spectrum instead.** Under
+Konno–Ohmachi that is the same frequencies with the scatter averaged down; on
+PNR the per-station range becomes −0.25 to +0.15. Neighbouring smoothed points
+share samples, so they are not independent. The [tutorial](tutorial/specmod-tutorial.ipynb)'s *What the fit
+reads* compares the two.
 
 **New: `specmod.config.using()`**, a context manager that holds one
-configuration across the ambient reads the pipeline makes. This is what lets a
-regression test fix the settings its numbers were produced under — most of the
-pipeline reads settings from functions that take no configuration argument, so
-passing one down was not possible before:
+configuration across the ambient reads the pipeline makes:
 
 ```python
 from specmod import config
@@ -247,14 +234,11 @@ raises `ValueError: Configuration section [start] must be a table`; write
 
 ## From 0.4 to 0.5
 
-**`max_radius_km` and `min_radius_km` now mean kilometres.** They were converted
-to degrees at a fixed 111.195 km per degree and handed to the station query. A
-degree of arc is 110.574 km at the equator and 111.691 km at the poles, so the
-boundary moved with latitude — up to 0.3 km on a 50 km radius and 2 km on 400
-km. The query is now sent deliberately wide and the cut made locally against the
-true WGS84 epicentral distance. **A config whose radius falls near a station's
-distance can select a different set of stations than it did before**, and
-`verify` on an existing artefact is unaffected: nothing on disk changes.
+**`max_radius_km` and `min_radius_km` now mean kilometres**, cut against the
+WGS84 epicentral distance. They were converted to degrees at a fixed 111.195 km
+per degree, which moved the boundary by up to 0.3 km on a 50 km radius and 2 km
+on 400 km. **A config whose radius falls near a station's distance can select
+a different set of stations.** `verify` on an existing artefact is unaffected.
 
 Three more changes to the same block:
 
@@ -285,15 +269,8 @@ the previous behaviour: `log_bins` is still the default.
 ## From 0.2 to 0.3
 
 **`specmod.preprocess` no longer modifies the stream it is given.** Every
-function returns a new one and leaves the caller's untouched — the rule
-`specmod.core` has always followed, and the last item 1.0 was waiting on.
-
-Every rename below exists *because* of that. A function that started returning
-instead of mutating while keeping its name would leave every existing call
-compiling, running, and silently doing nothing: un-cut records read as cut
-windows, and a wrong magnitude with no error anywhere. Renaming makes the break
-an `AttributeError` on the first line that uses one, which is the same reason
-nothing was aliased in `0.2`.
+function returns a new one and leaves the caller's untouched. Each function is
+renamed, so an old call fails with `AttributeError`.
 
 | 0.2.x | 0.3.x |
 |---|---|
@@ -308,12 +285,9 @@ nothing was aliased in `0.2`.
 | `pad_traces(st, ...)` | `st = padded(st, ...)` |
 | `get_signal(st, cut_s, **kw)` | `sig = s_window(st, **kw)` |
 
-`get_signal` is **removed** rather than renamed. It existed only to copy a
-stream before handing it to a mutating function; with the cutters returning new
-streams there is nothing left for it to do.
+`get_signal` is **removed**: call the window function directly.
 
-`get_noise_p` and `get_noise_s` are unchanged. They already returned new
-streams, so neither their names nor their call sites move.
+`get_noise_p` and `get_noise_s` are unchanged.
 
 ### What a script looks like after
 
@@ -339,9 +313,7 @@ sig = pre.s_window(st, rafp=0.8, tafs=20)
 noise = pre.get_noise_p(st, sig)
 ```
 
-The mechanical rule: bind the result. A call whose result is discarded now
-does nothing at all, and that is the one mistake this rename cannot make loud
-for you.
+Bind the result. A call whose result is discarded does nothing.
 
 ### Two deprecation shims are gone
 
@@ -356,22 +328,17 @@ for you.
 ### The tutorial moved
 
 `tutorial/SpecModTutorial.ipynb` is now `tutorial/specmod-tutorial.ipynb`, and
-its page is `/tutorial/specmod-tutorial.html`. A filename is a URL, and the
-rest of the site kebab-cased its own before the first release; this one was
-missed. Bookmarks to released versions still work — `/en/v0.2.3/…` is frozen
-and keeps serving the old name — and a redirect covers `stable` and `latest`.
+its page is `/tutorial/specmod-tutorial.html`. `/en/v0.2.3/…` keeps the old
+name, and a redirect covers `stable` and `latest`.
 
 ## From 0.1.1 to 0.2
 
 The version the Magna paper used is `0.1.1`, preserved on the frozen
 [`master`](https://github.com/sgjholt/SpecMod/tree/master) branch. It was never
-tagged or published to PyPI, so "upgrading" here means moving code written
-against that branch onto a released `0.2.x` — and then through the section
-above.
+tagged or published to PyPI. This section moves code written against that
+branch onto `0.2.x`; the sections above take it the rest of the way.
 
-Nothing is aliased. Modules moved, were renamed to snake_case, and several were
-deleted outright — a `0.1` script will fail at its imports rather than run and
-give different numbers, which is the intended failure mode.
+Nothing is aliased: a `0.1` script fails at its imports.
 
 ### Modules
 
@@ -386,8 +353,7 @@ give different numbers, which is the intended failure mode.
 | `specmod.ModelGuess` | `specmod.fitting` | **deleted** |
 | `specmod.Ratios` | — | **deleted**, no replacement |
 
-The import that breaks first is usually `import specmod.PreProcess as pre`.
-It is `import specmod.preprocess as pre`.
+`import specmod.PreProcess as pre` becomes `import specmod.preprocess as pre`.
 
 ### Containers
 
@@ -400,22 +366,16 @@ are replaced by two typed containers in `specmod.core.collection`:
 | `Spectra` | `SpectrumSet` — a mapping of channel id to pair |
 | `Signal`, `Noise` | `core.Spectrum`, distinguished by what holds it |
 
-The difference that matters is not the names. **A `core.Spectrum` carries its
-ground-motion domain and amplitude convention as typed attributes**, where the
-old `Spectrum` carried neither and the domain lived in `Models.MOTION`, a
-module global read at import time that you had to keep in sync by hand with
-however many times you had called `.inte()` or `.diff()`. Getting it wrong
-returned a wrong seismic moment with no error anywhere. It is now a type error.
+**A `core.Spectrum` carries its ground-motion domain and amplitude convention
+as typed attributes.** In `0.1.1` the domain was `Models.MOTION`, a module
+global kept in sync by hand with calls to `.inte()` or `.diff()`.
 
 See [§4](processing.md#4-amplitude-convention) for the conventions themselves.
 
 ### Models and guesses
 
-`Models.py` bound a source shape and a ground-motion domain together at import
-time — `MODEL = which_model(...)` and `MOTION` read from config — which is why
-a Brune and a Boatwright could not be fitted in one session. Attenuation was
-not import-bound; it was chosen per call site by reaching for `simple_model`
-or `simple_model_fdep`. All three are now separate and composed:
+Source shape, attenuation and ground-motion domain are separate and composed.
+`0.1.1` bound the shape and domain at import time:
 
 | 0.1.1 | 0.2.x |
 |---|---|
@@ -429,10 +389,8 @@ or `simple_model_fdep`. All three are now separate and composed:
 The composed model is a sum of three log-space terms — source, attenuation,
 motion — written out in [§8](processing.md#8-source-model).
 
-**Reach for `SpectralModel`, not `log10_shape`, when porting `simple_model`.**
-`log10_shape` is only the source term of the three; calling it in place of the
-old `simple_model` silently drops attenuation and motion, which is a wrong
-number rather than an error.
+**Port `simple_model` to `SpectralModel`, not `log10_shape`.** `log10_shape` is
+only the source term; it omits attenuation and motion.
 
 ### Persistence
 
@@ -444,24 +402,18 @@ pickle now:
 | `write_methods` / `read_methods` | `specmod.io.save` / `specmod.io.load` |
 | `.spec` pickle | `.h5` (HDF5) for arrays, `.parquet` for tables |
 
-**Old `.spec` files cannot be read by 0.2.x.** A pickle stores the import path
-of every class it holds, and those paths no longer exist. If you need the
-contents, read them with a `0.1.1` checkout of `master` and re-save, or re-run
-the pipeline — which is cheaper than it sounds and gives you a file that does
-not depend on the code that wrote it.
+**Old `.spec` files cannot be read by 0.2.x**: the classes they name no longer
+exist. Read them with a `0.1.1` checkout of `master` and re-save, or re-run the
+pipeline.
 
 Reading and writing needs the `io` extra: `pip install "specmod[io]"`.
 
 ### Configuration
 
-Settings were module-level constants, read at import. They are now a layered
-`specmod.config` with semantic sections, resolved per access.
-
-The practical consequence: **overriding a setting after import now works.**
-Under `0.1.1` a constant read at import time had already been captured by
-whatever read it, so a late override silently did nothing. Every output now
-also records the configuration that produced it and a hash of it, so a run is
-reproducible from its own outputs.
+Settings were module-level constants read at import. They are now a layered
+`specmod.config` with semantic sections, resolved per access, so **overriding
+a setting after import works.** Every output records the configuration that
+produced it and its hash.
 
 ```sh
 specmod config show      # resolved values, and which layer set each one
@@ -470,35 +422,27 @@ specmod config freeze    # emit TOML to commit alongside a result
 
 ### Results will not match `0.1.1` bit for bit
 
-**The pipeline is continuous in its input**, where `0.1.1` had discontinuities
-that made a last-bit difference between two machines move the noise by up to
-82% and a band edge by 13 bins. Removing them changes results by design, and
-they were not reproducible before. See
-[Reproducibility](processing.md#reproducibility).
+**The pipeline is continuous in its input.** In `0.1.1` a last-bit difference
+between two machines could move the noise by up to 82% and a band edge by 13
+bins. See [Reproducibility](processing.md#reproducibility).
 
-Multitaper adaptive weighting is on by default, as it was in `0.1.1` and as
-`mtspec` had it, so nothing needs passing to keep it.
-[Choosing a transform](choosing-a-transform.md) explains why.
+Multitaper adaptive weighting is on by default, as in `0.1.1`.
 
 ### The one remaining deprecation shim
 
-One name still works and warns, rather than failing:
+One name still works and warns:
 
 | Name | Use instead | Removed |
 |---|---|---|
 | `fitting.PLOT_COLUMNS` | `fitting.plot_columns()` | **0.4.0** |
 
-The two `preprocess` shims that used to sit beside it were removed in `0.3.0`
-— see [above](#two-deprecation-shims-are-gone).
+The two `preprocess` shims were removed in `0.3.0`
+([above](#two-deprecation-shims-are-gone)).
 
 ## The shortest path
 
-If you are porting a script rather than a package, the
-[tutorial](tutorial/specmod-tutorial.ipynb) is the same pipeline written against
-the current release, executed on every documentation build so it cannot
-describe an API that no longer exists. Reading it beside your own script is
-usually faster than working through the tables above.
+To port a script, compare it with the [tutorial](tutorial/specmod-tutorial.ipynb),
+which is executed against the current release on every documentation build.
 
-For a stable, path-free surface that will move less than the internals,
-`specmod.api` is 21 names covering estimate, compare, fit and configure — see
-the [API reference](api.md).
+`specmod.api` is a stable surface of 21 names covering estimate, compare, fit
+and configure. See the [API reference](api.md).

@@ -115,17 +115,10 @@ class CWTEstimator:
         ``omega0`` vary. The constant moves with it — 1.05 at 4, 0.55 at 8 —
         so a hardcoded 0.776 silently mis-normalises every non-default choice.
 
-        Second, and less obvious: the value derived here is deliberately *not*
-        0.776 even at ``omega0=6``. It comes out near 0.72 and drifts with
-        ``dj``, because the reconstruction sum is a discrete approximation to a
-        continuous integral over scale, and this measures the approximation
-        actually being used rather than its limit. That is what keeps the
-        Parseval contract: with the computed constant, recovered energy is
-        0.97-1.07 of the truth; with 0.776 it is systematically ~7% low, and
-        the error grows as ``dj`` coarsens.
-
-        So the ``dj`` dependence is the point, not a defect — do not "fix" it
-        by substituting the published number. ``tests/test_cwt.py`` pins this.
+        Second, at ``omega0=6`` the value is near 0.72, not 0.776, and drifts
+        with ``dj``: it measures the discrete reconstruction sum actually used,
+        not its continuous limit. With it, recovered energy is 0.97-1.07 of the
+        truth; with 0.776 it is ~7% low. ``tests/test_cwt.py`` pins this.
         """
         n = 1024
         delta = np.zeros(n)

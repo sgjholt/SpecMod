@@ -1,8 +1,6 @@
 # Documentation workflow
 
-How this site is written, previewed, checked and published — and what the
-difference is between a build you made to look at, the build CI makes on a
-pull request, and the versions people actually read.
+How this site is written, previewed, checked and published.
 
 Companion to the [Developer guide](development.md).
 
@@ -17,17 +15,12 @@ Companion to the [Developer guide](development.md).
 | **`stable`** | Read the Docs, from the newest `v*` tag | `/en/stable/`, and the default | yes — this is the site |
 | **`v0.2.0`, `v0.3.0`, …** | Read the Docs, from each tag | `/en/v0.2.0/` | yes, and frozen |
 
-**Read the Docs publishes; GitHub Actions only checks.** That split is
-deliberate, and the reason is versions. This package is alpha and the docs tell
-people to pin an exact version, so the documentation for a release has to stay
-readable after the trunk moves on. One site that always shows `main` — which is
-what deploying to GitHub Pages gives you — means someone pinned to `0.2.0`
-reads about code they do not have.
+**Read the Docs publishes; GitHub Actions only checks.** Read the Docs keeps a
+build per release, so the documentation for a pinned version stays readable.
 
-Merging to `main` updates `latest` within a few minutes and changes `stable`
-not at all. `stable` moves when a release is tagged. See
-[Development versus release](development.md#development-versus-release) for why
-those are separate clocks.
+Merging to `main` updates `latest` within a few minutes and does not change
+`stable`. `stable` moves when a release is tagged. See
+[Development versus release](development.md#development-versus-release).
 
 ## Building it locally
 
@@ -37,20 +30,14 @@ sphinx-build -b html docs docs/_build/html
 python -m http.server -d docs/_build/html 8000   # then open localhost:8000
 ```
 
-Rebuild after editing; Sphinx is incremental, so only changed pages are redone.
-To force a clean build — worth doing before trusting a warning count —
-`rm -rf docs/_build` first.
+Sphinx rebuilds only changed pages. For a clean build, `rm -rf docs/_build`
+first.
 
-**Expect warnings about intersphinx.** The build resolves seven inventories
-(python, numpy, scipy, pandas, matplotlib, obspy, lmfit) over the network, and
-each unreachable one is a warning. Offline you will see seven of them and a
-site that builds correctly, with cross-references to other projects left as
-plain text. That is also why neither the CI job nor `.readthedocs.yaml` fails
-on warnings: turning a third party's downtime into a red build is flakiness
-rather than a check.
-
-Anything *other* than those seven is a real warning. A clean build today looks
-like:
+**Intersphinx warns once per unreachable inventory.** The build resolves seven
+(python, numpy, scipy, pandas, matplotlib, obspy, lmfit) over the network;
+offline, cross-references to other projects are left as plain text. Neither
+the CI job nor `.readthedocs.yaml` fails on warnings. Any other warning is
+real. A clean offline build:
 
 ```
 build succeeded, 7 warnings.     # all of them intersphinx, offline
@@ -59,14 +46,12 @@ build succeeded, 7 warnings.     # all of them intersphinx, offline
 ## The two automatic builds on a pull request
 
 **Read the Docs builds a preview** at its own URL and posts the link as a
-status check on the pull request. That is the one to click when you want to
-*look* at a change. It is torn down when the pull request closes.
+status check on the pull request. It is torn down when the pull request
+closes.
 
 **The `docs` job in GitHub Actions builds the same site and keeps the HTML**
-as an artefact. It is kept alongside the Read the Docs preview for two reasons:
-it does not depend on a third-party service being up, and because autodoc
-imports every module it documents, it doubles as an import check. A module that
-no longer imports fails here.
+as an artefact. Autodoc imports every module it documents, so a module that no
+longer imports fails here.
 
 To open what Actions built: the pull request → **Checks** → **docs** → the run
 summary → download the **docs-html** artefact, then
@@ -80,16 +65,13 @@ python -m http.server -d preview 8000
 
 One-time. None of it can be done from a commit.
 
-**Install the GitHub App first.** This is the step to get right, because the
-alternative looks like it works and does not. Read the Docs has moved from an
-OAuth connection to a GitHub App, and the App is what subscribes to the events
-— *"No need to create webhooks on your repositories. The GitHub App subscribes
-to all required events when you install it."*
+**Install the GitHub App first.** The App subscribes to the repository's
+events; no webhook is needed.
 
 1. **Install the Read the Docs GitHub App** — from Read the Docs under
    *Settings → Connected Services*, or directly at
    <https://github.com/apps/readthedocs>. Grant it `sgjholt/SpecMod`; *only
-   select repositories* is enough and is the point of the App. It asks for read
+   select repositories* is enough. It asks for read
    access to code, and **read and write to checks, commit statuses and pull
    requests** — that write access is what puts the preview link on a pull
    request.
@@ -111,69 +93,70 @@ to all required events when you install it."*
    Settings → Default version*. Until then it is `latest`, which is correct
    while there are no releases.
 
-**Renaming a published page needs a redirect here, not a commit.** A page
-filename is a URL, and every released version keeps serving the one it was
-built with — `/en/v0.2.3/…` is frozen and correct forever, but a link to
-`/en/stable/…` breaks the moment `stable` moves past the rename. *Admin →
-Redirects → Add redirect*, type **Page redirect**, applies across versions.
-The tutorial was renamed from `tutorial/SpecModTutorial.html` to
-`tutorial/specmod-tutorial.html` in `0.3.0` and wants one.
+**Renaming a published page needs a redirect.** Each released version keeps
+serving the filename it was built with. *Admin → Redirects → Add redirect*,
+type **Page redirect**, applies across versions. `tutorial/SpecModTutorial.html`
+→ `tutorial/specmod-tutorial.html` (renamed in `0.3.0`) needs one.
 
-**Do not add a webhook by hand.** It is possible, it delivers `200`s, and it
-will still leave the feature half-built: a manual webhook can trigger a build,
-but without the App's write access to commit statuses there is nothing able to
-post the preview back onto the pull request. Read the Docs' own error in that
-state — *"Unable to attach webhook to this project"* — points at permissions
-rather than at the App, which is what makes it worth writing down. If a manual
-webhook already exists, delete it once the App is installed, or every push
-fires two triggers.
+**Do not add a webhook by hand.** A manual webhook triggers builds but cannot
+post the preview to the pull request; Read the Docs then reports *"Unable to
+attach webhook to this project"*. Delete any manual webhook once the App is
+installed, or every push fires two builds.
 
-**How to know it actually worked.** The error banner disappearing proves
-little; it is dismissible and is only raised when Read the Docs tries to attach
-a webhook, which it no longer needs to do. In increasing order of conclusiveness:
-the *Connected repository* field survives a page reload; a build starts on its
-own after a push to `main`; and a `docs/readthedocs.org` check appears on a
-pull request with a preview link. The last one is the real proof, because it is
-the part only the App can do.
+**It works when** a `docs/readthedocs.org` check with a preview link appears
+on a pull request.
 
-The build configuration itself is
-[`.readthedocs.yaml`](https://github.com/sgjholt/SpecMod/blob/main/.readthedocs.yaml).
-Two things in it are load-bearing and easy to lose:
+The build configuration is
+[`.readthedocs.yaml`](https://github.com/sgjholt/SpecMod/blob/main/.readthedocs.yaml):
 
-- **`post_checkout` unshallows the clone and fetches tags.** Read the Docs
-  clones shallow to save time, and `hatch-vcs` derives the version from
-  `git describe`. Without those two lines every build — including a tagged one
-  — reports the fallback `0.0.0` in the sidebar.
-- **`extra_requirements: [docs, io, tutorial]`.** `io` because autodoc imports
-  `specmod.io`, which imports h5py and pyarrow — and because the tutorial saves
-  an HDF5 file while executing. `tutorial` for the Jupyter kernel that executes
-  it. The CI `docs` job installs the same three for the same reasons; keep them
-  in step or one of the two builds fails on a missing kernel.
+- **`post_checkout` unshallows the clone and fetches tags**, so `hatch-vcs`
+  can derive the version from `git describe`. Without them every build reports
+  `0.0.0`.
+- **`extra_requirements: [docs, io, tutorial]`.** `io` for autodoc's import of
+  `specmod.io` and for the HDF5 file the tutorial saves; `tutorial` for the
+  Jupyter kernel. The CI `docs` job installs the same three; keep them in step.
 
 ## Versions, and what to link to
 
 - **Link to `/en/stable/`** in papers, READMEs and anywhere durable. It follows
-  releases without becoming stale.
-- **Link to `/en/v0.2.0/`** when the reference is to a specific version's
-  behaviour — for a published result, this is the honest link.
-- **`/en/latest/` is the trunk**, ahead of any release during alpha. It is what
-  contributors should read and what nobody should cite.
+  releases.
+- **Link to `/en/v0.2.0/`** for a specific version's behaviour, such as a
+  published result.
+- **`/en/latest/` is the trunk**, for contributors; do not cite it.
 
-A version's build is frozen at what it said when that tag was cut, which is the
-point: rebuilding 0.2's documentation later would not make it more true.
+A version's build is frozen at its tag.
 
 ## Writing for the site
 
-### What belongs here, and what does not
+### A guide, not a story
 
-The site is for someone *using or developing* SpecMod. `REFACTOR_PLAN.md` is
-excluded from it on purpose: it is a working document, written for whoever is
-doing the refactor, recording decisions and the evidence behind them. Link to
-it on GitHub rather than adding it to the build.
+Each page and section opens with what the stage or tool does, and reads on its
+own: most readers see only the section they looked up. Name what a thing
+operates on and produces (frequency bins, spectral amplitudes) rather than an
+internal shorthand defined elsewhere ("the lift", "the floor", "the band
+search"). Where a term needs more than a few words, link to the section that
+explains it rather than explaining it again. Keep what a reader needs to use
+the code: inputs, outputs, equations, parameters,
+defaults, assumptions and limits. A design decision that changes how someone
+uses the code gets one plain sentence in the section it affects.
 
-`docs/notes/` **is** included, which was a correction: `choosing-a-transform.md`
-links to `notes/window-position.md` for a per-trace table, and a page another
-page depends on is documentation whatever its folder is called.
+Cut on sight, here and in docstrings and comments:
+
+- why a page, section or equation exists, or why documentation or theory is
+  useful;
+- development history: what an earlier version did, what was discovered, how
+  a bug was found;
+- signposting ("the rest of this page…");
+- statements of the obvious.
+
+History belongs in [Upgrading](upgrading.md), the changelog and commit
+messages.
+
+### What belongs here
+
+The site is for someone using or developing SpecMod. `REFACTOR_PLAN.md` is a
+working document, excluded from the build; link to it on GitHub.
+`docs/notes/` is included, because other pages link to it.
 
 ### Adding a page
 
@@ -186,10 +169,8 @@ page depends on is documentation whatever its folder is called.
 3. Build. A page in no toctree builds but warns, and is reachable only by a
    direct link.
 
-`index.md`'s toctree holds only those four. That is what gives the sidebar its
-nesting: this theme puts top-level toctree entries in the header and gives the
-sidebar the current section's children, so a page added at the top level lands
-in the header and flattens the navigation for everything else.
+`index.md`'s toctree holds only those four. The theme puts top-level toctree
+entries in the header, so a page added there flattens the sidebar.
 
 If a page is a supporting note rather than a top-level one, put it in a hidden
 toctree on the page that cites it — that is how `notes/window-position.md` is
@@ -214,10 +195,8 @@ pages can link to each other's sections.
 - `amsmath` is **not** enabled — nothing here uses a bare `\begin{align}`
   outside `$` delimiters. A `\begin{cases}` inside `$$` renders without it.
 - Markdown and notebooks. `source_suffix` maps `.md` and `.ipynb`, both to
-  `myst-nb` — there is no reStructuredText in `docs/`, so there is one prose
-  syntax rather than two. Both suffixes name `myst-nb` because that is the only
-  parser `myst_nb` registers; pointing `.md` at `myst_parser`'s `markdown`
-  fails the build with "Source parser for markdown not registered".
+  `myst-nb`, the only parser `myst_nb` registers. There is no reStructuredText
+  in `docs/`.
 - For a Sphinx directive that has no MyST spelling, drop into rST:
 
 ````markdown
@@ -229,22 +208,16 @@ pages can link to each other's sections.
 
 ### The API reference
 
-`docs/api.md` is hand-ordered — grouped by what a run does in order, rather
-than alphabetically — and each entry is an `automodule`. Two rules learned from
-the first build:
+`docs/api.md` is ordered by what a run does, and each entry is an
+`automodule`.
 
 - **Document a package at the path you import from.** `specmod.picks.PickSet`,
-  not `specmod.picks.base.PickSet`. Documenting both the package and its
-  submodules gives every re-exported name two targets and makes every
-  cross-reference to it ambiguous.
-- **Some objects break autodoc's signature formatter.** `HOLT_2019_UTAH` is a
-  callable dataclass instance documented as module data; `inspect.signature`
-  handles it, autodoc's own formatter raises. It is excluded with
-  `:exclude-members:` and written out in prose instead.
+  not `specmod.picks.base.PickSet`; documenting both makes cross-references
+  ambiguous.
+- **`HOLT_2019_UTAH` breaks autodoc's signature formatter.** It is excluded
+  with `:exclude-members:` and described in prose.
 
 Type hints come from the annotations via `autodoc_typehints = "description"`.
-`sphinx-autodoc-typehints` is deliberately **not** used: measured, it produced
-the same number of documented objects while calling an API Sphinx 10 removes.
 
 ### The tutorial notebook
 
@@ -253,36 +226,20 @@ the same number of documented objects while calling an API Sphinx 10 removes.
 **executed on every build** (`nb_execution_mode = "force"`). Every figure and
 number on the page came from running that code against the code being
 documented, and a notebook that raises fails the build
-(`nb_execution_raise_on_error = True`). That is the whole point: a tutorial
-nobody runs is the first thing to rot, and this one broke three times before
-anything executed it.
+(`nb_execution_raise_on_error = True`).
 
-Three things about the arrangement are worth knowing before changing it.
-
-**It is copied into `docs/tutorial/` by `conf.py`, not moved.** Sphinx builds
+**`conf.py` copies it, with its data, into `docs/tutorial/`.** Sphinx builds
 only what is under `docs/`, and the notebook reads its 1 MB of waveforms
-through paths relative to itself — so the data has to travel with it. The copy
-is gitignored. `tutorial/` stays canonical because eight other files name
-`tutorial/data/events/`, and a renamed data directory has broken this before.
+through relative paths. The copy is gitignored, and is where the notebook's
+HDF5 file and flatfiles are written. `tutorial/` is canonical.
 
-**The copy is also what the notebook writes into.** It saves an HDF5 file and
-two flatfiles as part of the lesson. Executed where it lives, a docs build
-would leave those in your working tree; `tests/test_tutorial.py` copies to
-`tmp_path` for exactly the same reason.
+**Outputs are stripped in git** by the `nbstripout` pre-commit hook and
+regenerated at build time. Do not commit them.
 
-**Outputs are stripped in git**, by the `nbstripout` pre-commit hook, and
-regenerated at build time. Do not commit them back: `force` ignores them, so a
-committed output is never what a reader sees — only a stale diff.
-
-The kernel comes from the `tutorial` extra. Both `.readthedocs.yaml` and
-`.github/workflows/docs.yml` install `[docs,io,tutorial]`; keep them in step or
-one of the two builds fails on a missing kernel. This does mean the notebook
-executes twice per pull request — once here, and once in the `notebook` CI job,
-which runs the single `-m notebook` test that executes it in a `tmp_path` copy.
-Roughly 40 seconds, paid twice, to catch a broken notebook either as a failed
-build or as a failed test. The cheaper checks around it — that every name the
-notebook imports resolves, and that deleted modules stay unmentioned even in
-prose — are unmarked, so they run in the `test` matrix job instead.
+The kernel comes from the `tutorial` extra; `.readthedocs.yaml` and
+`.github/workflows/docs.yml` both install `[docs,io,tutorial]`. The `notebook`
+CI job also executes it, in a `tmp_path` copy (about 40 s). The import checks
+on it run in the `test` matrix job.
 
 ### The notebook builders
 
@@ -301,43 +258,22 @@ docs/_builders/
 uv run python docs/_builders/specmod_tutorial.py
 ```
 
-The correspondence is derived, not declared: `builder_for(__file__)` takes the
-output name from the calling script's filename and maps underscores to
-hyphens, so the two cannot be given different names without renaming the file.
-Each side gets the convention of its own language — `snake_case.py` for a
-Python module, `kebab-case.ipynb` for a file that becomes a URL.
+`builder_for(__file__)` takes the output name from the script's filename,
+mapping underscores to hyphens. A builder sets where its notebook goes with
+`into=`: the tutorial goes to `tutorial/`, the transform comparison (not
+published) to `docs/notebooks/`.
 
-The two notebooks are unlike each other and both live where they do for a
-reason. The tutorial is published and executed; it stays in `tutorial/`
-because it reads `tutorial/data/events/` through paths relative to itself, and
-`conf.py` copies it into `docs/tutorial/` at build time. The transform
-comparison is neither published nor executed — `choosing-a-transform.md` is
-the page that carries that material. So a builder says where its notebook
-goes with `into=`, and only the name is derived.
+**The builder is the source of truth.** `tests/test_docs_are_current.py` runs
+every builder and fails if a notebook changes, and checks that every builder
+has a notebook and every notebook a builder. Edit the builder and re-run it;
+do not edit the `.ipynb`.
 
-**The builder is the source of truth, and `tests/test_docs_are_current.py`
-holds it to that** — it runs every builder and fails if a notebook changes,
-and separately checks that every builder has a notebook and every notebook a
-builder. Edit the builder and re-run it; do not edit the `.ipynb`.
+Cell sources are emitted verbatim, so **write them already formatted**; the
+builders do not run `ruff`. Leading and trailing blank lines inside a cell are
+stripped. Cell ids are sequential.
 
-That test exists because the invariant had already been lost once. The
-transform notebook had been through `ruff format` and had cell ids added, its
-builder had not, and the builder had been edited five times against the
-notebook's two — rebuilding would have reverted the formatting of every code
-cell. The two still agreed cell for cell, which is the only reason it was
-recoverable.
-
-Consequences for writing one. Cell sources are emitted verbatim, so **write
-them already formatted** — the builders deliberately do not shell out to
-`ruff`, which is not importable from the docs environment and is pinned to
-three different versions across a local checkout, the pre-commit hook and CI.
-Sources are also stripped, so leading and trailing blank lines inside a cell
-do not survive a rebuild. Cell ids are sequential rather than the random hex
-`nbformat` assigns, so a rebuild diffs only where content changed.
-
-`docs/_builders/` is outside the ruff and mypy scopes on purpose — builders
-carry long prose lines and mathematical unicode that the source rules reject —
-so keep new builders there rather than under `tools/`.
+`docs/_builders/` is outside the ruff and mypy scopes; keep new builders there
+rather than under `tools/`.
 
 ### Fonts and the theme
 
@@ -345,52 +281,23 @@ The theme is `furo`, configured against `branding.md`: the palettes live in
 `html_theme_options` as CSS custom properties and `_static/academic.css` reads
 them back with `var()`, so a colour change is one edit in `conf.py`.
 
-**The fonts are served from this site, not from Google.** `_static/fonts/`
-holds eight woff2 files and their licences, and `_static/fonts.css` is
-generated — run `python tools/vendor_fonts.py` to refresh them or to add a
-family. The manual specifies an `@import` from `fonts.googleapis.com`; that
-puts the typography behind a third party being reachable from the *reader's*
-browser, and when it is not the page silently falls back to Georgia and a
-system sans with nothing in the build to notice. It is not hypothetical — it
-is what a corporate firewall does, and what the sandbox this was written in
-did.
+**The fonts are served from this site.** `_static/fonts/` holds eight woff2
+files and their licences, and `_static/fonts.css` is generated: run
+`python tools/vendor_fonts.py` to refresh them or add a family. Only the
+`latin`, `latin-ext` and `greek` subsets are vendored.
 
-Only the `latin`, `latin-ext` and `greek` subsets are vendored. Scanning the
-built site for non-ASCII characters gives 33 distinct ones, and the Greek is
-real: `σ`, `τ`, `Ω` and others appear in the prose of `processing.md`. No page
-uses Cyrillic or Vietnamese, so those subsets are left behind.
+**Maths is KaTeX, served from this site.** `sphinxcontrib-katex` serves its
+JavaScript from `_static/`, and `python tools/vendor_katex.py` puts the
+matching stylesheet there. The stylesheet version is read from the extension,
+since a mismatch mis-sizes delimiters. Maths is rendered in the browser.
 
-**Maths is KaTeX, served from this site too.** `sphinxcontrib-katex` replaces
-the built-in `sphinx.ext.mathjax`, which fetched a 974 KB bundle from jsdelivr
-at read time — the same failure as the fonts, and a louder one: an unreachable
-CDN leaves a page of raw `\(x\)` instead of equations. The extension serves
-its JavaScript from `_static/`, and `python tools/vendor_katex.py` puts the
-stylesheet there as well; the default for that is still a CDN URL.
-
-The version is read from the extension, never typed. KaTeX's markup and its
-stylesheet are coupled, and a mismatch mis-sizes delimiters *quietly* rather
-than failing — the prototype for this vendored 0.18.7 against the bundled
-0.16.22 before anyone checked.
-
-Switching engines was checked rather than assumed. All 129 distinct equations
-on the site parse under KaTeX's strictest mode, and rendered side by side
-against MathJax 4 they agree to a median width ratio of 0.998 across the whole
-set.
-
-Maths is rendered in the browser rather than at build time. Pre-rendering
-would remove the runtime entirely and let equations survive with JavaScript
-disabled, but it needs a Node toolchain in both `.readthedocs.yaml` and the
-docs CI job, and it inlines the markup — `processing.html` goes from 72 KB to
-296 KB. Both were measured; neither buys enough for this site.
-
-**Nothing on the published site is fetched from anywhere else.** No CDN, no
-Google Fonts, no jsdelivr. Grepping a built tree for `https://cdn` or
-`fonts.googleapis` returns nothing, which is the check worth repeating if
-someone adds an extension.
+**Nothing on the published site is fetched from elsewhere.** Grepping a built
+tree for `https://cdn` or `fonts.googleapis` should return nothing; repeat it
+after adding an extension.
 
 ### Numbers in prose
 
-Any table that came from a measurement is generated, not typed. Edit
+Any table that came from a measurement is generated. Edit
 `tools/measure_docs.py` and run `python tools/measure_docs.py write`;
-`tests/test_docs_are_current.py` fails if a table drifts from what the code
-does. See the [Developer guide](development.md#the-tools-scripts).
+`tests/test_docs_are_current.py` fails if a table is stale. See the
+[Developer guide](development.md#the-tools-scripts).

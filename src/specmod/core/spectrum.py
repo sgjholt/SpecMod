@@ -1,9 +1,7 @@
 """The :class:`Spectrum` container.
 
 Immutable, self-describing, and normalisation-aware. Every operation returns a
-new object rather than mutating in place, so a spectrum cannot be silently
-integrated twice — the pre-refactor ``Spectrum.integrate()`` mutated, and its
-only inverse was ``differentiate()``, which is neither exact nor recorded.
+new object.
 """
 
 from __future__ import annotations
@@ -135,17 +133,9 @@ class Spectrum:
     def __reduce__(self) -> tuple[Any, tuple[Any, ...]]:
         """Rebuild through ``__init__`` rather than by restoring ``__dict__``.
 
-        ``meta`` is a :class:`~types.MappingProxyType`, which is the right
-        thing for an immutable spectrum and **is not picklable**. Without this
-        the whole container tree — a ``SpectrumPair``, a ``SpectrumSet``, an
-        event — could not be written to disk at all, which was found the moment
-        the legacy pickle I/O was removed and there was nothing left to
-        persist a result with.
-
-        Reconstructing through the constructor also re-freezes the arrays.
-        ``numpy`` restores a pickled array as writeable, so a spectrum
-        round-tripped by any other route would come back mutable and quietly
-        lose the guarantee it exists to make.
+        ``meta`` is a :class:`~types.MappingProxyType`, which **is not
+        picklable**. Reconstructing through the constructor also re-freezes
+        the arrays, which ``numpy`` restores as writeable.
         """
         return (
             self.__class__,
@@ -203,8 +193,7 @@ class Spectrum:
 
         ``MAGNITUDE`` is the conversion to reach for when reading a long-period
         level: ``Omega`` is defined on ``|X|``, not on the folded ``FAS``, and
-        the two differ by two. Asking for it by name is the point — the factor
-        is easy to apply by hand and easy to apply twice, or not at all.
+        the two differ by two.
         """
         target = AmplitudeKind(kind)
         if target is self.kind:

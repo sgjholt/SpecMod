@@ -1,40 +1,30 @@
 """Choosing the frequency band a spectrum is fitted over.
 
-The band is the most consequential choice in the pipeline after the transform
-itself: it is what constrains ``Omega``, and therefore ``M0`` and ``Mw``. There
-is more than one defensible way to pick it, so this is a **set** of strategies
-behind one signature — given frequencies, a signal-to-noise ratio and a
-threshold, return the band or ``None`` — resolved through
-:data:`BANDWIDTH_SELECTORS`, the same way :mod:`specmod.core.noise` handles
-noise models and :mod:`specmod.transforms` handles estimators.
+The band is the frequency range the source model is fitted over; it
+constrains ``Omega``, and so ``M0`` and ``Mw``. Each selector takes the
+frequencies, the signal-to-noise ratio per frequency bin and a threshold, and
+returns the band or ``None``. :data:`BANDWIDTH_SELECTORS` maps names to
+selectors. ``docs/processing.md`` §7 describes them.
 
 ``peak``
     The shipped default, and what the legacy ``BW_METHOD = 2`` did. Walks
     outward from the highest signal-to-noise bin until the ratio drops below
-    threshold in each direction. Anchoring on the peak is a real modelling
-    choice: it says the usable band is the one containing the strongest part
-    of the signal, even if a wider passing run exists elsewhere.
+    threshold in each direction, even if a wider passing run exists
+    elsewhere.
 
 ``widest``
     The widest contiguous run above threshold, bridging single-bin dips.
-    Anchors on nothing, so it finds a wide low-frequency run that ``peak``
-    would miss if the peak sits elsewhere.
 
 ``fixed``
-    The band you name. Not a selection at all — see :class:`FixedBandwidth`
-    for when ignoring the data is the right answer and what it costs.
+    The band you name, whatever the ratio. See :class:`FixedBandwidth`.
 
-Both automatic selectors walk while the *ratio* holds, which is why they can
-run to the top of the record: near Nyquist the signal and the noise are dying
-into the anti-alias roll-off together, so their ratio survives a region where
-neither carries information. Nothing in the walk knows that. The cap in
-``SnrConfig.max_nyquist_fraction`` is the answer to it, applied after
-selection rather than inside it — see :func:`cap_to_nyquist`.
+``peak`` and ``widest`` extend the band while the signal-to-noise ratio stays
+above threshold, so they can run to the top of the record, where signal and
+noise roll off into the anti-alias filter together.
+``SnrConfig.max_nyquist_fraction`` caps the high edge after selection; see
+:func:`cap_to_nyquist`.
 
-Returning ``None`` on failure is deliberate and differs from both legacy
-methods, which returned a band anyway and set a ``pass_snr`` flag beside it —
-so a caller reading the band without checking the flag got numbers that looked
-like a measurement.
+A selector returns ``None`` when no band survives.
 """
 
 from __future__ import annotations
@@ -79,21 +69,9 @@ class BandwidthSelector(Protocol):
 class PeakBandwidth:
     """Walk outward from the strongest bin until the ratio fails each way.
 
-    Ported from the legacy ``find_optimal_signal_bandwidth_2``, which is what
-    the shipped configuration has always used.
-
-    .. note::
-
-       **A latent bug in the original is fixed here, and it changes results.**
-       The legacy indexed the bin before the first failure with ``[...][0] - 1``
-       on a raw index array. When the failure was the bin *immediately* above
-       the peak that index is ``0``, so ``0 - 1`` wrapped to ``-1`` and
-       selected the *highest* frequency in the record instead of failing —
-       returning a band far wider than the data supports, silently. The same
-       wrap could not happen at the low end, where ``+ 1`` is used.
-
-       Here the walk stops where it should and returns ``None`` when there is
-       no room to walk.
+    Legacy ``find_optimal_signal_bandwidth_2`` (``BW_METHOD = 2``). Returns
+    ``None`` when the bin immediately above or below the peak fails, where the
+    legacy code returned a band to the top of the record.
     """
 
     @property
@@ -130,12 +108,8 @@ class PeakBandwidth:
 class WidestBandwidth:
     """The widest contiguous run above threshold, bridging short dips.
 
-    Replaces the legacy ``find_optimal_signal_bandwidth`` (``BW_METHOD = 1``),
-    which took percentiles of an integrated sign function with a retry loop.
-    Every step of that was discontinuous and they compounded: an edge could
-    move 13 bins between machines. It also lagged — on a clean 5-30 Hz passing
-    region it put the low edge at 9.41 Hz, and the low edge is what constrains
-    ``Omega``. This lands within one bin of the truth.
+    In place of legacy ``BW_METHOD = 1``. Continuous in its input; on a clean
+    5-30 Hz passing region it puts the low edge within one bin of 5 Hz.
     """
 
     max_gap: int = 1
@@ -275,26 +249,14 @@ def get_bandwidth_selector(name: str, **kwargs: object) -> BandwidthSelector:
 def cap_to_nyquist(
     band: tuple[float, float], sampling_rate: float, fraction: float
 ) -> tuple[float, float] | None:
-    """Refuse the part of a band that sits too near the Nyquist frequency.
+    """Cut the band's high edge to ``fraction`` of the Nyquist frequency.
 
-    Applied *after* a selector has run, in the same way
-    ``_clamp_to_floor`` handles the other end, rather than being pushed into
-    each selector: it is a statement about the recording, not about how the
-    band was chosen, and it should therefore constrain every strategy the same
-    way — including ``fixed``.
+    Near Nyquist the signal and the noise roll off into the anti-alias filter
+    together, so the signal-to-noise ratio can stay above threshold where
+    neither is informative. Applied after any band selector, including
+    ``fixed``, and after the low-edge resolution floor.
 
-    The problem it answers is that both automatic selectors walk while the
-    signal-to-noise *ratio* holds. Approaching Nyquist the signal and the
-    noise roll off together, so the ratio can stay above threshold through a
-    region where neither is informative; on the shipped tutorial event the
-    median high edge lands at 66% of Nyquist and five of 28 pairs run past
-    90%, which is the anti-alias filter being fitted as though it were a
-    source spectrum.
-
-    ``None`` when the cap swallows the band entirely — the same answer the
-    selectors give when nothing survives, because a band whose low edge is
-    already above the ceiling is not a narrower measurement, it is no
-    measurement.
+    Returns ``None`` when the whole band lies above the cap.
     """
     if not 0 < fraction <= 1:
         raise ValueError(f"max_nyquist_fraction must be in (0, 1], got {fraction!r}")

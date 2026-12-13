@@ -136,8 +136,8 @@ print(f"{len(st)} traces, {len({tr.stats.station for tr in st})} stations")
 
 code("""
 # Source-receiver geometry, from the inventory. Adds repi, rhyp, azimuth and
-# back-azimuth to every trace — on a new stream, which is why the result is
-# assigned back. Nothing in `preprocess` modifies what it is given.
+# back-azimuth to every trace, on a new stream: `preprocess` never modifies
+# what it is given.
 st = pre.with_distance(st, olat, olon, odep, otime, inventory=inv, dtype="mseed")
 
 # P and S arrivals, from QuakeML. `with_picks` also reads Snuffler marker
@@ -187,11 +187,11 @@ md("""
 The S-window opens at a fixed fraction of the elapsed P–S time after the P
 arrival, then is **refined** onto the part of it that actually carries energy:
 the window is tightened to where the cumulative squared amplitude runs between
-its 1st and 99th percentiles. That is why these come out at 1.8–3.7 s rather
-than the nominal 20 s.
+its 1st and 99th percentiles. Here that gives 1.8–3.7 s from a nominal 20 s.
 
-The noise window ends shortly before the P arrival and is *asked for* the same
-length as the refined signal window. It rarely gets it — see below.
+The noise window ends shortly before the P arrival and is requested at the
+same length as the refined signal window; it is truncated where the record
+starts too late (below).
 """)
 
 
@@ -705,16 +705,12 @@ trade-off is intrinsic to fitting $\\Omega$, $f_c$ and $t^*$ together from one
 spectrum, and no minimiser can resolve it — it needs either more information
 (several stations, a spectral ratio, an independent $Q$) or a decision.
 
-So: fit both ways, look at the spread, and record which you chose.
-`[fitting] method` in the configuration is where that choice belongs, so that
-a run says what it did rather than relying on anyone's memory.
+Fit both ways, look at the spread, and record the choice in `[fitting]
+method`.
 
-`pass_fitting` marks a fit whose parameter is pinned against one of its
-bounds — the minimiser saying "further, if you would let me", with the bound
-reported instead of a measurement. A fit fails when a value finishes within
-1% of a bound, or when its uncertainty reaches one. Only `leastsq` has
-uncertainties to apply the second test to, which is why it fails stations
-here that Powell passes.
+`pass_fitting` fails a fit whose value finishes within 1% of a bound, or whose
+uncertainty reaches one. Only `leastsq` reports uncertainties, so it fails
+stations here that Powell passes.
 """)
 
 
@@ -757,7 +753,7 @@ because moving one parameter without letting the others compensate is the
 most expensive way to move it.
 
 `profile=True` refits the others at every grid point instead. It costs one
-fit per point, and it is the honest picture of a trade-off.
+fit per point.
 """)
 
 
@@ -929,8 +925,7 @@ code("""
 # Which distance you use is not a detail at short range: here the nearest
 # station is 1.02 km epicentral against 2.30 km hypocentral. `rhyp` is built
 # from the source depth and the station *elevation*, so it assumes every
-# sensor is at the surface; where sensor depths are unknown, as they are here,
-# epicentral is the honest choice.
+# sensor is at the surface; sensor depths are unknown here.
 
 metric = "repi"
 weight = pd.Series(data={id: 1.0 / spectra[id].signal.meta[metric] for id in fits.models})
@@ -1008,24 +1003,17 @@ rather than negotiable. The judgement is concentrated into one number for the
 whole event, and that number came from the ensemble rather than from a
 minimiser's preference.
 
-This is why the published Magna and PNR work fits twice, and why a
-single-station corner frequency should be read as an input to an event
-estimate rather than as a measurement in itself.
+A single-station corner frequency is an input to the event estimate, not a
+measurement in itself.
 """)
 
 
 md("""
 ### The same thing, as one call
 
-Everything above is the workflow written out, and it is written out on purpose
-— the two stages and the weighted mean between them are the method, not an
-implementation detail, and a reader who has not seen them cannot judge a
-result that came out of them.
-
-But nobody should have to retype it. `specmod.staged.fit_event` is those
-fifteen lines with every choice defaulted from `[fitting]`, and it should
-reproduce the number we just computed by hand exactly. If it does not, one of
-the two is wrong.
+`specmod.staged.fit_event` is the two stages and the weighted mean above, with
+every choice defaulted from `[fitting]`. It reproduces the number computed by
+hand.
 """)
 
 
@@ -1108,19 +1096,15 @@ for id, why in sorted(without.excluded.items()):
 
 
 md("""
-One quality-control decision, a factor of 1.5 in stress drop. That is not an
-argument against making the decision — it is an argument for making it
-deliberately, writing it into the study file rather than a notebook cell, and
-reporting it. `exclude` lives in `[fitting]` for exactly that reason, and every
-exclusion comes back with the reason and the level it matched at.
+One quality-control decision, a factor of 1.5 in stress drop. Set it in the
+study file's `[fitting] exclude` and report it; every exclusion comes back with
+the reason and the level it matched at.
 
-### One trap worth knowing about
+### The minimiser changes which stations vote
 
-`require_pass` drops a station whose stage-1 fit ended with a parameter pinned
-against one of its bounds — the minimiser saying "further, if you would let
-me", with the bound reported instead of a measurement. Sensible. But the test
-is whether $value \\pm \\sigma$ reaches the bound, and Powell estimates no
-covariance matrix, so $\\sigma$ is missing and the test almost never fires.
+`require_pass` drops a station whose stage-1 fit failed `pass_fitting`: a
+value within 1% of a bound, or an uncertainty that reaches one. Only `leastsq`
+reports uncertainties, so only `leastsq` fits can fail on uncertainty.
 """)
 
 
@@ -1164,14 +1148,11 @@ md("""
 Two formats, because the data is used two different ways.
 
 **Spectra go to HDF5** — one file per event, one group per channel, with the
-units, duration and sampling rate stored as attributes rather than assumed.
-Nothing in the file names a Python class, which is the whole point: the
-previous format was pickle, and a pickle stops loading the moment a class is
-renamed.
+units, duration and sampling rate stored as attributes. Nothing in the file
+names a Python class.
 
 **Fit tables go to Parquet**, which keeps its dtypes and can be queried by
-DuckDB or polars without being loaded. CSV is still written when you ask for
-it, because journal supplements want one.
+DuckDB or polars without being loaded. CSV is written on request.
 """)
 
 

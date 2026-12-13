@@ -116,8 +116,7 @@ def config_freeze(config_file: str | None, no_local: bool, no_env: bool) -> None
 def fetch_command(config_file: str, out: str, verify_only: bool) -> None:
     """Fetch an event described by an acquisition config.
 
-    This is the one command that uses the network, which is why it is explicit
-    rather than something a test could reach by accident.
+    The only command that uses the network.
     """
     if verify_only:
         problems = verify(out)

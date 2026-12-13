@@ -1,29 +1,14 @@
 """Waveforms in, :class:`~specmod.core.SpectrumSet` out.
 
-The replacement for ``spectral.Spectra.from_streams``, and the seam that
-``spectral`` becomes a shell over. Given a signal stream and the noise cut to
-match it, this produces the immutable containers directly — trace to
-:class:`~specmod.core.Spectrum` to :class:`~specmod.core.SpectrumPair` — with
-none of ``spectral``'s mutable classes in between.
+Given a signal stream and the noise cut to match it, this produces the
+immutable containers directly: trace to :class:`~specmod.core.Spectrum` to
+:class:`~specmod.core.SpectrumPair`. The estimator's spectrum is converted
+once, to the unfolded magnitude convention ``Omega`` is read in, and handed to
+:meth:`SpectrumPair.compare`.
 
-**Why it lives here rather than in ``core``.** ``core`` and ``transforms``
-know nothing about ObsPy: they operate on arrays, a duration and a sampling
-rate. That is worth keeping, because it is what makes them testable without
-constructing a Stream and usable on data that never came from one. This module
-is the single place that knows what a ``Trace`` is, so the dependency stops at
-one file rather than spreading through the containers.
-
-**The route is shorter than the legacy one, and identical in value.**
-``spectral.Spectrum`` converts the estimator's output to a PSD, copies the
-arrays out, converts back to magnitude, then ``SNP`` wraps them in a
-``core.Spectrum`` again — a round trip through two mutable objects that exists
-only because the legacy call sequence had it. Here the estimator's spectrum is
-converted once, to the unfolded magnitude convention the pipeline reads
-``Omega`` in, and handed straight to :meth:`SpectrumPair.compare`.
-
-That the two agree is not asserted, it is measured:
-``tests/test_pipeline.py`` runs both over the same 28 windows and all five
-estimators and requires the numbers to match to 1 part in 1e12.
+``core`` and ``transforms`` operate on arrays, a duration and a sampling rate;
+this module and :mod:`specmod.preprocess` are the only ones that know what a
+``Trace`` is.
 """
 
 from __future__ import annotations
@@ -75,10 +60,6 @@ def estimate_spectrum(
 
     Keyword arguments override the configured estimator's parameters, which is
     how the ``**kwargs`` passthrough from the stream entry points works.
-
-    Lived in ``spectral`` until the direct pipeline existed, which put the one
-    typed bridge to ``transforms`` inside the untyped legacy shell and made
-    every caller of it untyped too.
     """
     transform = load_config().config.transform
     name = kwargs.pop("estimator", transform.estimator)
@@ -150,10 +131,7 @@ def _trace_meta(trace: Any) -> dict[str, Any]:
     """Trace stats as a plain, comparable mapping.
 
     Non-scalars — ``UTCDateTime`` for the picks and window edges, mostly — are
-    stringified rather than dropped, because the window times are the record of
-    what was cut and a spectrum that cannot say where it came from is not
-    reproducible. Same rule the legacy ``__sanitise_trace_meta`` used, stated
-    as a set rather than as a chain of ``if``\\s.
+    stringified rather than dropped, so the window times are kept.
     """
     return {
         key: (value if isinstance(value, _SCALAR) else str(value))
@@ -319,19 +297,15 @@ def spectrum_set_from_streams(
 ) -> SpectrumSet:
     """Pair two streams trace by trace.
 
-    The two are matched by **position**, as the legacy path matched them, since
-    that is how ``preprocess.get_noise_p`` builds the noise: one trace per
-    signal trace, in order. Mismatched ids are an error rather than a warning —
-    a signal compared against another station's noise is not a degraded
-    measurement, it is a meaningless one.
+    The two are matched by **position**, as ``preprocess.get_noise_p`` builds
+    the noise: one trace per signal trace, in order. Mismatched ids raise.
 
     Each id may appear once, and a repeated one raises ``ValueError`` naming
     it. The set holds one pair per id, and a record with a gap reads as
     several traces sharing one: merge the segments (``Stream.merge``) or
     select one before windowing.
 
-    ``event`` defaults to the origin time carried on the first trace, which is
-    what the legacy container used to name the group.
+    ``event`` defaults to the origin time carried on the first trace.
     """
     settings = _compare_settings(compare)
     pairs: dict[str, SpectrumPair] = {}

@@ -50,19 +50,17 @@ class FFTEstimator:
         the next power of two. See
         :func:`~specmod.transforms.base.resolve_n_fft`.
 
-        Padding refines the frequency grid without changing amplitude — the
-        property the pre-refactor normalisation got wrong by keying off
-        ``len(freq)``. So it buys two things and neither is leakage
-        suppression, which is the taper's job: it removes scalloping loss
+        Padding refines the frequency grid without changing amplitude. It does
+        not suppress leakage, which is the taper's job; it removes scalloping
+        loss
         (36% worst case on a line falling between bins, unpadded), and it
         avoids the slow path for an awkward record length.
 
-        ``"fast"`` is the one to reach for. Cut windows are not round numbers —
-        of the 28 PNR S-windows, 17 are odd and several are prime — and a prime
-        length costs 1.77x across those. ``"pow2"`` is offered because it is
-        what people expect, but it overshoots: numpy's pocketfft handles
-        5-smooth lengths, so padding 65537 to 131072 does twice the work of
-        padding it to 65610.
+        Prefer ``"fast"``: of the 28 :data:`PNR <specmod.datasets.PNR_2019>` S-windows
+        17 are odd and several are
+        prime, and a prime length costs 1.77x. ``"pow2"`` overshoots, since
+        numpy's pocketfft handles 5-smooth lengths: 65537 pads to 131072
+        instead of 65610.
     drop_dc
         Discard the zero-frequency bin.
     """

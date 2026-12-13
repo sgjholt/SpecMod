@@ -2,10 +2,7 @@
 
 **Nothing here mutates its argument.** Every function that takes a stream or a
 trace returns a new one and leaves the caller's untouched, so a stream can be
-windowed twice — as signal and as noise — from the same starting point, and a
-pipeline that raises half way through has not damaged its input. This is the
-package-wide rule stated in ``REFACTOR_PLAN.md`` §3, and it is what
-:mod:`specmod.core` has always guaranteed.
+windowed twice, as signal and as noise, from the same starting point.
 
 The naming carries the contract. ``with_*`` returns a copy carrying something
 extra — a distance, an origin time, picks. ``p_window``, ``s_window`` and
@@ -15,7 +12,7 @@ extra — a distance, an origin time, picks. ``p_window``, ``s_window`` and
 This module and :mod:`specmod.pipeline` are the only two that know what a
 ``Trace`` is. ObsPy ships no type information and no stub package is
 published, so ``stubs/obspy`` in this repository declares the surface used
-here; see ``stubs/README.md``. ``Stats`` is deliberately open, so
+here; see ``stubs/README.md``. ``Stats`` is open, so
 ``tr.stats.delta`` is checked and ``tr.stats["p_time"]`` — one of the fields
 this module writes — is not.
 """
@@ -44,10 +41,8 @@ if TYPE_CHECKING:  # pragma: no cover
 #: How station coordinates are supplied to :func:`with_distance`.
 STREAM_DISTANCE_METHODS = ["mseed", "sac", "list"]
 
-#: Accepted values of ``time_after``. Both spellings of the relative mode are
-#: taken by both cutting functions: they used to disagree, the P cutter calling
-#: it ``"relative_time"`` and the S cutter ``"relative_ps"``, with neither
-#: accepting the other's word for the same idea.
+#: Accepted values of ``time_after``. Both cutting functions take both
+#: spellings of the relative mode.
 _ABSOLUTE = "absolute_time"
 _RELATIVE = ("relative_time", "relative_ps")
 TIME_AFTER_METHODS = (_ABSOLUTE, *_RELATIVE)
@@ -107,9 +102,7 @@ def with_distance(
         the ``stlats``, ``stlons`` and ``stelvs`` sequences, indexed
         positionally against the stream.
 
-    Anything else raises. It used to print ``invalid method choice`` and carry
-    on, leaving traces with an origin but no distance and deferring the failure
-    to whatever first asked for ``repi``.
+    Anything else raises.
     """
     dtype = dtype.lower()
     if dtype not in STREAM_DISTANCE_METHODS:
@@ -761,9 +754,7 @@ def get_noise_p(st: Stream, sig: Stream, bshift: float | None = None) -> Stream:
         bshift = load_config().config.windows.noise_shift
     stc = st.copy()
     # `strict=True`: the two streams are paired by position, so a signal
-    # stream of a different length is not a shorter result but a wrong one.
-    # It used to be `strict=False`, which left the unpaired traces in the
-    # returned stream whole and unlinked — full records presented as noise.
+    # stream of a different length raises.
     for tr, trs in zip(stc, sig, strict=True):
         end = tr.stats["p_time"] - bshift
 

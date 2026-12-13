@@ -1,14 +1,11 @@
 """The time-frequency surface a CWT produces, and the QC it makes possible.
 
-A :class:`Scalogram` is deliberately *not* an amplitude spectrum. Its ``power``
-is ``|W(a,b)|**2`` in the L2-Morlet convention, which carries units of
-``[signal]**2 * time`` — documented, but not comparable to a Fourier amplitude
-spectrum and not something to fit a source model to.
+A :class:`Scalogram` is *not* an amplitude spectrum. Its ``power`` is
+``|W(a,b)|**2`` in the L2-Morlet convention, in ``[signal]**2 * time``; do not
+fit a source model to it.
 
-The conversion happens in exactly one place, :meth:`Scalogram.time_average`,
-which applies the ``C_delta`` and ``dj*dt`` bridge and returns an ordinary
-:class:`~specmod.core.spectrum.Spectrum`. One normalisation path, one test. A
-second "already normalised" surface would be a second thing to get wrong.
+:meth:`Scalogram.time_average` applies the ``C_delta`` and ``dj*dt`` factors
+and returns an ordinary :class:`~specmod.core.spectrum.Spectrum`.
 
 References
 ----------
@@ -153,11 +150,9 @@ class Scalogram:
         if mask_coi:
             valid = self.coi_mask()
             counts = valid.sum(axis=1)
-            # A scale with no edge-free sample is not measured by this record.
-            # Dropping it is the honest answer: emitting zero would read as "no
-            # energy here" rather than "no measurement here", and would take a
-            # log-space fit to -inf. The axis therefore depends on record
-            # length, exactly as the cone of influence says it must.
+            # A scale with no edge-free sample is not measured by this record,
+            # so it is dropped (zero would take a log-space fit to -inf). The
+            # axis therefore depends on record length.
             usable = counts > 0
             if not usable.any():
                 raise ValueError(

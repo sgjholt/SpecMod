@@ -30,9 +30,7 @@ def save(path: str | Path, spectra: SpectrumSet) -> Path:
     contain dots, so ``LV.L001..HHE`` needs no mangling and the file browses
     with the same names the pipeline uses.
 
-    The parent directory is created if absent. The legacy version raised
-    ``FileNotFoundError`` from inside ``open``, naming the file rather than the
-    directory that did not exist.
+    The parent directory is created if absent.
     """
     h5py = require_h5py()
 

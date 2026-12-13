@@ -1,13 +1,7 @@
 """Physical units and domains, as types rather than conventions.
 
-The pre-refactor code tracked none of this. A ``Spectrum`` did not know whether
-it held power or amplitude, nor whether it was in displacement, velocity or
-acceleration; that lived in ``Models.MOTION``, a module global read at import
-time which the user had to keep in sync by hand with however many times they
-had called ``.inte()`` or ``.diff()``. Getting it wrong returned a wrong seismic
-moment with no error anywhere.
-
-Making both a typed attribute turns those silent factor errors into exceptions.
+A spectrum carries its amplitude kind and its ground-motion domain as typed
+attributes, so a mismatch raises.
 
 Conventions
 -----------
@@ -43,9 +37,7 @@ whole reason both are named here rather than left to the caller::
     E = 2 * integral |X|**2 df      (MAGNITUDE, unfolded)
 
 ``T`` is the **physical record duration**, ``n_samples * dt``. It is never
-inferred from the length of the frequency axis: zero-padding changes that length
-while leaving the duration alone, which is precisely how the old
-``psd_to_amp`` acquired a padding-dependent error.
+inferred from the length of the frequency axis, which zero-padding changes.
 """
 
 from __future__ import annotations

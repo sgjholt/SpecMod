@@ -20,8 +20,7 @@ from .savitzky_golay import SavitzkyGolay
 
 #: Name -> smoother. This is what `[smoothing] method` resolves through, and
 #: `tests/test_smoothing.py` asserts that every entry is reachable from the
-#: configuration and survives the pipeline. The comment here used to claim the
-#: resolution and no code performed it; see REFACTOR_PLAN §6.6.
+#: configuration and survives the pipeline.
 SMOOTHERS: dict[str, type[Smoother]] = {
     "log_bins": LogBinner,
     "konno_ohmachi": KonnoOhmachi,

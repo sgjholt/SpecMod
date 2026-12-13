@@ -113,8 +113,8 @@ class EventSpec:
 class StationSpec:
     """Which channels to ask for.
 
-    The patterns are FDSN wildcards, so the config alone does not say what you
-    got — which is why the manifest records the channel list after expansion.
+    The patterns are FDSN wildcards; the manifest records the channel list
+    after expansion.
 
     ``channel`` says what the data centre may offer; the priority lists say
     which of what it offers to keep. A station carrying both a broadband and an
@@ -140,7 +140,7 @@ class StationSpec:
     #: Channel-code patterns in descending preference, applied per station:
     #: every channel matching the first pattern that matches anything is kept
     #: and the rest are dropped. ``None`` keeps every channel the query
-    #: returned; ``["*"]`` does too, and says so deliberately.
+    #: returned, as does ``["*"]``, which also silences the warning.
     channel_priorities: tuple[str, ...] | None = None
     #: Location codes in descending preference, ``""`` for a blank one. Applied
     #: after ``channel_priorities``, in the same first-match-wins way.

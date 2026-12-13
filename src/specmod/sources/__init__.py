@@ -8,24 +8,15 @@ them separate and composes them:
     log10 A(f) = log10 S(f)  +  log10 D(f)  +  log10 G(f)
                  source         attenuation    motion
 
-Splitting them matters because they are chosen independently and confused
-easily. A Brune source with frequency-dependent attenuation is a legitimate
-combination; so is a Boatwright source with constant ``t*``. The legacy code
-bound the pair together at import time through ``MODEL = which_model(...)``,
-which is why a Brune and a Boatwright could not be fitted in one session.
+The three are chosen independently: a Brune source with frequency-dependent
+attenuation, or a Boatwright source with constant ``t*``.
 
 What a source model has to carry
 --------------------------------
-Not just a spectral shape. **The relation between corner frequency and source
-radius belongs to the model**, and forgetting that is a specific trap:
-
-Madariaga is omega-squared like Brune and sits at the *same* ``(gamma, n)``, so
-adding it as a shape alone changes no fitted parameter — the fit is identical
-— while the source radius it implies is quite different. Stress drop goes as
-``r**-3``, so that is roughly an order of magnitude on identical data, arriving
-silently. :attr:`SourceModel.corner_frequency_coefficient` exists so the
-difference cannot be lost that way, and so that a model which changes nothing
-about the fit still changes what is derived from it.
+A spectral shape and **the relation between corner frequency and source
+radius**, :attr:`SourceModel.corner_frequency_coefficient`. Madariaga has the
+same ``(gamma, n)`` as Brune, so the same fit, but a different radius and
+stress drop.
 """
 
 from __future__ import annotations

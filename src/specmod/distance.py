@@ -1,7 +1,8 @@
 """Source-to-site distance, as a registry rather than a stat name.
 
 Which distance you mean is a modelling choice, and at short range it is not a
-small one. On the PNR data the nearest station is **1.02 km epicentral against
+small one. On the :data:`PNR <specmod.datasets.PNR_2019>` data the nearest station is
+**1.02 km epicentral against
 2.30 km hypocentral** — a factor of 2.24 — while the farthest agree to 1.004.
 Anything weighted by inverse distance, or corrected for geometric spreading,
 therefore depends on the choice most strongly at exactly the station that
@@ -16,32 +17,20 @@ computed:
 ``rhyp``
     Hypocentral. Slant distance from the hypocentre.
 
-**Epicentral is the honest choice when sensor depths are unknown**, and that
-is more often than it sounds. ``rhyp`` is built from the source depth and the
-station *elevation*, which silently assumes every sensor sits at the surface.
-For a borehole deployment that is wrong by the burial depth, and nothing in
-the metadata announces it — the PNR inventory records channel ``depth`` as
-``123456.0``, a placeholder, so on that dataset ``rhyp`` is an assumption
-wearing a measurement's name.
+**Use epicentral when sensor depths are unknown.** ``rhyp`` is built from the
+source depth and the station *elevation*, so it assumes every sensor is at the
+surface; for a borehole it is wrong by the burial depth. The
+:data:`PNR <specmod.datasets.PNR_2019>` inventory
+records channel ``depth`` as the placeholder ``123456.0``.
 
 Finite-fault measures
 ---------------------
 ``Rrup`` (closest distance to the rupture surface) and ``Rjb`` (Joyner-Boore,
 closest horizontal distance to the surface projection of the rupture) are the
-measures ground-motion work generally wants, and they are **not implemented**
-— deliberately, rather than by omission.
-
-Both need a rupture *surface*: strike, dip, length, width and a hypocentre
-position on it. SpecMod carries a point source, so there is nothing to compute
-them from, and a version that quietly degenerated to ``rhyp`` and ``repi``
-would be worse than an error — those are exactly what `Rrup` and `Rjb` reduce
-to for a point source, so the substitution would be invisible in the output
-and wrong for any event large enough to warrant asking.
-
-They are registered all the same, raising with what they would need. A name
-that resolves to a clear failure is a better extension point than a name that
-does not resolve at all, and it puts the requirement where someone adding
-finite-fault support will read it.
+measures ground-motion work generally wants. They are **not implemented**:
+both need a rupture surface (strike, dip, length, width and a hypocentre
+position on it), and SpecMod carries a point source. They are registered and
+raise, naming what they would need.
 
 The registry is the same shape as :data:`specmod.transforms.ESTIMATORS`,
 :data:`specmod.core.noise.NOISE_MODELS` and
@@ -127,10 +116,8 @@ class Hypocentral(_FromMeta):
 class FiniteFaultDistance:
     """``Rrup`` and ``Rjb``: registered, and not implemented.
 
-    Raising here rather than omitting the name is the point. For a point source
-    these degenerate exactly to hypocentral and epicentral, so an
-    implementation that silently fell back would produce plausible numbers that
-    are wrong for any event big enough to justify asking for them.
+    Both raise. For a point source they would reduce to hypocentral and
+    epicentral.
     """
 
     name: str

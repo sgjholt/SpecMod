@@ -30,9 +30,7 @@ def plot_set(
     ``fits`` may be a :class:`~specmod.fitting.FitSpectra`, or any mapping from
     trace id to a fit; each pair gets its own model overlaid where one exists.
 
-    ``columns`` defaults to ``viz.plot_columns`` in the configuration, which is
-    the one place that number lives now — it used to be defined in both the
-    ``SPECTRAL`` and ``FITTING`` dicts, where the two copies could disagree.
+    ``columns`` defaults to ``viz.plot_columns`` in the configuration.
     """
     from ..config import load_config  # noqa: PLC0415  (circular at module level)
 

@@ -8,10 +8,8 @@ Precedence, lowest to highest:
 4. Environment variables, ``SPECMOD_<SECTION>__<KEY>``
 5. Explicit keyword arguments
 
-Local overrides are deliberately uncommitted, which would make a run
-irreproducible from the repository alone. That is resolved by recording the
-*resolved* configuration in every output rather than by forbidding local files;
-see :mod:`specmod.config.provenance`.
+Local overrides are uncommitted; every output records the *resolved*
+configuration (:mod:`specmod.config.provenance`).
 
 :func:`using` holds one configuration across the ambient reads the pipeline
 makes, which is how a regression test fixes the settings its numbers were

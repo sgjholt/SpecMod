@@ -689,7 +689,7 @@ def smoothing_table() -> str:
 
     sig, noise = _field_signals(with_noise=True)
     methods: dict[str, object | None] = {
-        "`log_bins` (default)": None,
+        "`log_bins`": None,
         "`konno_ohmachi`, b=40": KonnoOhmachi(),
         "`log_window`, hann": LogWindow(),
         "`log_window`, bartlett": LogWindow(window="bartlett"),
