@@ -7,9 +7,8 @@ maps channel ids to pairs.
   parameters.
 - **Nothing mutates.** Each step returns a new object.
 - **The pieces are separable.** Automated logic for frequency binning,
-  spectral amplitude rescaling, frequency-amplitude interpolation, and maximum
-  bandwidth identification are module-level functions that operate over whole
-  arrays.
+  spectral amplitude rescaling, frequency-amplitude interpolation, and band
+  selection are module-level functions that operate over whole arrays.
 """
 
 from __future__ import annotations
