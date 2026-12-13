@@ -542,6 +542,31 @@ aggregates, following Holt (2019) §2.2:
 Averaging in magnitude rather than in $M_0$ makes the result a *geometric* mean
 of moments. That is the published choice, not an oversight.
 
+### The medium at the source
+
+$\rho$ and $\beta$ are the values at the rupture, and $\beta$ enters cubed. One
+`MediumConstants` serves every event when that is good enough. To take them at
+each event's depth, read a layered model and pass it with the depth:
+
+```python
+from specmod.magnitude import LayeredMedium, MediumConstants, event_magnitude
+
+wus = LayeredMedium.from_model96("WUS.model96")
+event = event_magnitude(
+    staged,
+    medium=wus,
+    source_depth_km=11.9,
+    constants=MediumConstants(density=2800.0, velocity=3500.0),
+)
+event.medium  # "WUS at 11.9 km"
+```
+
+`from_model96` reads a flat, isotropic model in the `model96` format of
+Herrmann's *Computer Programs in Seismology*. A depth on a layer top takes the
+layer below. `constants` supplies the radiation pattern, free surface and
+reference distance, and is the whole medium for an event whose depth is
+missing; `event.medium` then reads `"constant (no source depth)"`.
+
 :::{warning}
 **The absolute calibration is unverified.** The shape of the fit is checked
 against golden references, and the constants above are sourced; what has not

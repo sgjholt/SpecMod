@@ -39,7 +39,10 @@ Use :func:`seismic_moment` and :func:`moment_magnitude` for arrays,
 :func:`station_moments` to append ``m0`` and ``mw`` to a fit table, and
 :func:`event_magnitude` for an event value aggregated over stations, as the
 mean of station Mw (Holt 2019) or their median (Holt *et al.*, Magna). A
-:class:`LayeredMedium` gives the constants at an event's source depth.
+:class:`LayeredMedium`, read from a ``model96`` file with
+:meth:`LayeredMedium.from_model96`, gives the constants at an event's source
+depth; :func:`source_constants` falls back to a scalar set when the depth is
+missing.
 
 The absolute calibration is unverified — see §4.7 of
 ``docs/REFACTOR_PLAN.md``.
@@ -50,7 +53,9 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Literal, Self
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -65,6 +70,7 @@ __all__ = [
     "event_magnitude",
     "moment_magnitude",
     "seismic_moment",
+    "source_constants",
     "station_moments",
 ]
 
@@ -152,6 +158,54 @@ class LayeredMedium:
         for v, rho in zip(self.velocity, self.density, strict=True):
             MediumConstants(density=rho, velocity=v)
 
+    @classmethod
+    def from_model96(cls, path: str | Path, *, name: str | None = None) -> Self:
+        """Read a flat, isotropic ``model96`` file in km, km/s and g/cm^3.
+
+        ``model96`` is the model format of Herrmann's *Computer Programs in
+        Seismology*: a header naming the model's symmetry, units and earth
+        flattening, then one row per layer, ``H(KM) VP VS RHO ...``, where
+        ``H`` is the layer's **thickness** and a last thickness of zero is the
+        half-space. Only ``H``, ``VS`` and ``RHO`` are read, converted to
+        layer tops in km, m/s and kg/m^3. ``name`` defaults to the file's stem.
+        """
+        path = Path(path)
+        lines = [line.strip() for line in path.read_text().splitlines()]
+        if len(lines) < 5 or lines[2] != "ISOTROPIC" or lines[3] != "KGS":
+            raise ValueError(
+                f"{path} is not an isotropic model96 file in KGS units: lines "
+                f"3 and 4 must read ISOTROPIC and KGS"
+            )
+        if lines[4] != "FLAT EARTH":
+            raise ValueError(
+                f"{path} is a {lines[4].lower()} model; depths are only "
+                f"meaningful as read from a flat one"
+            )
+        header = next(
+            (i for i, line in enumerate(lines) if line.startswith("H(KM)")), None
+        )
+        if header is None:
+            raise ValueError(f"{path} has no 'H(KM) VP(KM/S) VS(KM/S) ...' header")
+        rows = [line.split() for line in lines[header + 1 :] if line]
+        if not rows:
+            raise ValueError(f"{path} has no layers")
+        thickness = [Decimal(row[0]) for row in rows]
+        if any(h <= 0 for h in thickness[:-1]):
+            raise ValueError(
+                f"{path} has a layer of zero thickness above its last; only "
+                f"the half-space, the last row, may have zero thickness"
+            )
+        tops = [Decimal(0)]
+        for h in thickness[:-1]:
+            tops.append(tops[-1] + h)
+        # Decimal keeps "2.0089" km/s as 2008.9 m/s, not 2008.8999999999999.
+        return cls(
+            tops_km=tuple(float(top) for top in tops),
+            velocity=tuple(float(Decimal(row[2]) * 1000) for row in rows),
+            density=tuple(float(Decimal(row[3]) * 1000) for row in rows),
+            name=path.stem if name is None else name,
+        )
+
     def at(self, depth_km: float, **fixed: float) -> MediumConstants:
         """The constants at ``depth_km``; ``fixed`` sets the other fields.
 
@@ -164,6 +218,42 @@ class LayeredMedium:
         return MediumConstants(
             density=self.density[index], velocity=self.velocity[index], **fixed
         )
+
+
+def source_constants(
+    medium: LayeredMedium | None,
+    depth_km: float | None,
+    *,
+    fallback: MediumConstants | None = None,
+) -> tuple[MediumConstants, str]:
+    """The constants at an event's source, and where they came from.
+
+    ``medium`` at ``depth_km`` when there are both, with ``fallback``'s other
+    fields (radiation pattern, free surface, reference distance). Otherwise
+    ``fallback`` itself, the scalar set :class:`MediumConstants` defaults to
+    when it is ``None``. The string says which: ``"WUS at 11.9 km"``, or
+    ``"constant"``, or ``"constant (no source depth)"`` when a medium was
+    given and the depth was missing.
+    """
+    base = fallback if fallback is not None else MediumConstants()
+    missing = depth_km is None or not np.isfinite(depth_km)
+    if medium is None:
+        if not missing:
+            raise ValueError(
+                f"a source depth ({depth_km} km) was given without a layered "
+                f"medium to look it up in, so it would be ignored"
+            )
+        return base, "constant"
+    if missing:
+        return base, "constant (no source depth)"
+    assert depth_km is not None
+    constants = medium.at(
+        depth_km,
+        radiation_pattern=base.radiation_pattern,
+        free_surface=base.free_surface,
+        reference_distance_m=base.reference_distance_m,
+    )
+    return constants, f"{medium.name} at {depth_km:g} km"
 
 
 def seismic_moment(
@@ -246,6 +336,10 @@ class MomentMagnitude:
     std_err: float = float("nan")
     #: Whether station corrections were applied before aggregating.
     station_corrected: bool = False
+    #: Where ``constants`` came from, as :func:`source_constants` names it.
+    medium: str = "constant"
+    #: The source depth the medium was read at, km; ``nan`` when none was.
+    source_depth_km: float = float("nan")
     #: Always ``"Mw"``. Carried so the number cannot be read without its scale.
     unit: str = "Mw"
 
@@ -330,8 +424,15 @@ def event_magnitude(
     min_stations: int = 3,
     statistic: Literal["mean", "median"] = "mean",
     station_corrections: Mapping[str, float] | None = None,
+    medium: LayeredMedium | None = None,
+    source_depth_km: float | None = None,
 ) -> MomentMagnitude:
     """Event ``Mw`` from its station estimates.
+
+    ``constants`` sets the medium. With a layered ``medium`` and the event's
+    ``source_depth_km``, density and velocity come from the layer at that
+    depth instead, and ``constants`` is the fallback for an event with no
+    depth: see :func:`source_constants`. The result records which was used.
 
     The defaults follow Holt (2019) §2.2: the sample mean of station
     magnitudes, excluding anything beyond ``outlier_sigma`` standard
@@ -351,12 +452,14 @@ def event_magnitude(
         raise ValueError(
             f"statistic={statistic!r} is not one of {', '.join(map(repr, STATISTICS))}"
         )
-    medium = constants if constants is not None else MediumConstants()
+    at_source, medium_source = source_constants(
+        medium, source_depth_km, fallback=constants
+    )
     model: SpreadingModel = spreading if spreading is not None else PowerLaw()
 
     table = station_moments(
         staged.table,
-        constants=medium,
+        constants=at_source,
         spreading=model,
         distance_measure=distance_measure,
         station_corrections=station_corrections,
@@ -419,13 +522,19 @@ def event_magnitude(
         stations=kept_ids,
         station_magnitudes=tuple(float(v) for v in kept_values),
         excluded=excluded,
-        constants=medium,
+        constants=at_source,
         spreading_model=getattr(model, "name", "power_law"),
         distance_measure=distance_measure,
         statistic=statistic,
         std=std,
         std_err=std / math.sqrt(n) if n > 1 else float("nan"),
         station_corrected=station_corrections is not None,
+        medium=medium_source,
+        source_depth_km=(
+            float(source_depth_km)
+            if medium is not None and source_depth_km is not None
+            else float("nan")
+        ),
     )
 
 
