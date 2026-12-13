@@ -130,8 +130,11 @@ A version's build is frozen at its tag.
 
 ### A guide, not a story
 
-Each page and section opens with what the stage or tool does. Keep what a
-reader needs to use the code: inputs, outputs, equations, parameters,
+Each page and section opens with what the stage or tool does, and reads on its
+own: most readers see only the section they looked up. Name what a thing
+operates on and produces (frequency bins, spectral amplitudes) rather than an
+internal shorthand defined elsewhere ("the lift", "the floor", "the band
+search"). Keep what a reader needs to use the code: inputs, outputs, equations, parameters,
 defaults, assumptions and limits. A design decision that changes how someone
 uses the code gets one plain sentence in the section it affects.
 

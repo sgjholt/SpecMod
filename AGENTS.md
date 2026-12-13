@@ -89,7 +89,11 @@ the claim, with a bound and a number where there is one.
 ## Documentation is a guide, not a story
 
 Applies to `docs/`, notebook builders, and docstrings and comments in `src/`.
-Each page, section and docstring opens with what the thing does. Keep inputs,
+Each page, section and docstring opens with what the thing does, and reads on
+its own: most readers see only the section they looked up. Name what a thing
+operates on and produces (frequency bins, spectral amplitudes) rather than an
+internal shorthand defined elsewhere ("the lift", "the floor", "the band
+search"). Keep inputs,
 outputs, equations, parameters, defaults, assumptions and limits. A design
 decision that changes how someone uses the code gets one plain sentence where
 it applies.
