@@ -76,14 +76,15 @@ def log_bin(
 
     The requested range is clamped to the record's own, which is what stops
     bins being wasted outside it. Unclamped, the shipped defaults (0.001 Hz to
-    200 Hz) sit far outside any real record — on the PNR data roughly a third
+    200 Hz) sit far outside any real record — on the
+    :data:`PNR <specmod.datasets.PNR_2019>` data roughly a third
     of the bins fall below the lowest frequency present and a third above the
     highest, all of them empty.
 
     Clamping does not make the surviving count equal ``n_bins``, and nothing
     does: ``n_bins`` counts bin *edges*, so there are at most ``n_bins - 1``
     intervals, and empty ones are dropped from those. Ask for 151 and a typical
-    PNR window returns 104.
+    :data:`PNR <specmod.datasets.PNR_2019>` window returns 104.
 
     The average is geometric (the mean of ``log10(amp)``), matching the log
     scale the bins themselves are spaced on. Empty bins are expected rather
@@ -147,7 +148,8 @@ def parseval_scale(n_signal: int, n_noise: int) -> float:
     """Factor putting a noise spectrum on the signal's energy footing.
 
     The two windows are rarely the same length — 1.2 to 1.6 s of noise against
-    1.8 to 3.5 s of signal on the PNR data — and a shorter record spreads the
+    1.8 to 3.5 s of signal on the :data:`PNR <specmod.datasets.PNR_2019>` data — and a
+    shorter record spreads the
     same power over fewer bins. Comparing them without this compares spectra
     computed over different durations.
     """
@@ -419,9 +421,8 @@ class SpectrumPair:
         band = find_bandwidth(binned_signal.freq, snr, threshold, method=selector)
         if band is not None and resolution_floor:
             band = _clamp_to_floor(band, floor)
-        # After the floor, and after the selector, because the ceiling is a
-        # statement about the recording rather than about how the band was
-        # chosen — so it has to constrain `fixed` as well as the two walks.
+        # The Nyquist cap applies after the resolution floor and after every
+        # selector, `fixed` included.
         if band is not None and max_nyquist_fraction is not None:
             band = cap_to_nyquist(band, signal.sampling_rate, max_nyquist_fraction)
 
@@ -519,7 +520,8 @@ class SpectrumPair:
         *binned* ratio is not, because a bin holds the geometric mean of
         ``log10(amp)`` and averaging ``log10(a/f)`` over a bin is not
         ``log10(a)`` averaged minus ``log10(f_centre)`` unless the centre is
-        the geometric mean of the frequencies in it. Measured on the 28 PNR
+        the geometric mean of the frequencies in it. Measured on the 28
+        :data:`PNR <specmod.datasets.PNR_2019>`
         windows: the binned ratio moves by up to 16%, and 3 of the 28 bands
         with it.
         """

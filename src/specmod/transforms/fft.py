@@ -56,7 +56,8 @@ class FFTEstimator:
         (36% worst case on a line falling between bins, unpadded), and it
         avoids the slow path for an awkward record length.
 
-        Prefer ``"fast"``: of the 28 PNR S-windows 17 are odd and several are
+        Prefer ``"fast"``: of the 28 :data:`PNR <specmod.datasets.PNR_2019>` S-windows
+        17 are odd and several are
         prime, and a prime length costs 1.77x. ``"pow2"`` overshoots, since
         numpy's pocketfft handles 5-smooth lengths: 65537 pads to 131072
         instead of 65610.

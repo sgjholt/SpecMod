@@ -21,7 +21,8 @@ in a profile, for the reason below.
 
 **Slice or profile.** By default the parameters not on a panel's axes stay at
 their fitted values, which is a slice through the best fit. It is exact and
-fast, and it makes every valley look narrower than it is: on one PNR station
+fast, and it makes every valley look narrower than it is: on one
+:data:`PNR <specmod.datasets.PNR_2019>` station
 the region within 1.1 times the best misfit covers 0.9% of a corner-frequency
 by ``t*`` slice and 3.2% of the profile. ``profile=True`` refits the others at
 every point, at the cost of a fit per grid point. See

@@ -1,13 +1,19 @@
 # How a spectrum is processed, end to end
 
 Every step from a raw waveform to a moment magnitude: the equation each one
-applies and the code that applies it. [§3](#the-parseval-contract) and
-[§4](#4-amplitude-convention) set the normalisation and units conventions.
+applies and the code that applies it. The normalisation every estimator
+follows is [the Parseval contract](#the-parseval-contract), and the units are
+set by [the amplitude convention](#4-amplitude-convention).
 
 **Notation.** A record is $x_n$, $n = 0 \dots N-1$, sampled at interval
 $\Delta t$, so its duration is $T = N \Delta t$ and its Nyquist frequency is
 $f_{\mathrm{Nyq}} = 1/(2\Delta t)$. Frequency-domain quantities are written
 $X(f)$.
+
+(notation-pnr)=
+**PNR** is the example event measured throughout: the Mw 2.9 Preston New Road
+induced earthquake of 2019-08-26, whose two horizontal components at 14
+stations give 28 windows. The [tutorial](tutorial/specmod-tutorial.ipynb) processes it.
 
 ---
 
@@ -53,8 +59,8 @@ the cumulative squared amplitude
 $$I(t) = \int_0^t x^2(\tau)\,\mathrm{d}\tau \Big/ \int_0^{T} x^2(\tau)\,\mathrm{d}\tau$$
 
 the refined window runs between the times at which $I$ reaches the 1st and
-99th percentiles. On the PNR records this gives 1.8–3.7 s windows from a
-nominal 20 s.
+99th percentiles. On the [PNR](#notation-pnr) records this gives 1.8–3.7 s
+windows from a nominal 20 s.
 
 **The noise window** ends $0.2$ s before the P arrival and is requested at the
 same length as the refined signal window. It is truncated wherever the record
@@ -72,7 +78,8 @@ band starts no lower than the lowest frequency both windows resolve
 
 ## 3. Spectral estimation
 
-Every estimator returns a **one-sided** spectrum under the same contract. With
+Every estimator returns a **one-sided** spectrum that satisfies
+[the Parseval contract](#the-parseval-contract). With
 the shipped defaults the axis is $(0, f_{\mathrm{Nyq}}]$; `drop_dc=False`
 keeps DC, and an odd transform length ends half a bin below Nyquist.
 
@@ -106,8 +113,10 @@ Welch and the CWT interchangeable.
 
 ### Multitaper
 
-$K$ orthogonal DPSS tapers $v^{(k)}$ of time-bandwidth $NW$ give eigenspectra
-$S_k(f)$, combined with adaptive weights (Thomson 1982, eq. 5.1b):
+$K$ orthogonal DPSS tapers $v^{(k)}$ of time-bandwidth $NW$, with
+concentration eigenvalues $\lambda_k$, give eigenspectra $S_k(f)$. These are
+combined with adaptive weights $d_k$ (Thomson 1982, eq. 5.1b), where $S(f)$ is
+the current combined estimate and $\sigma^2$ the variance of the record:
 
 $$d_k(f) = \frac{\sqrt{\lambda_k}\,S(f)}{\lambda_k S(f) + b_k(f)}, \qquad b_k(f) = (1-\lambda_k)\,\sigma^2$$
 
@@ -120,12 +129,14 @@ eigenspectra, so $\sigma^2$ is derived from the spectra and not from
 An L2-normalised Morlet at scale $s$, with the Torrence & Compo
 reconstruction factor $C_\delta$, and a cone of influence that discards the
 scales a window of this length cannot resolve. The cone's limit is about
-$1.4\times$ stricter than $1/T$ (the ratio of median resolution floors over
-the 28 PNR windows), so the CWT's usable band opens higher than multitaper's
-on the same record.
+$1.4\times$ stricter than $1/T$ (the ratio of the median lowest usable
+frequency, the [resolution floor](#resolution-floor), over the 28
+[PNR](#notation-pnr) windows), so the CWT's usable band opens higher than
+multitaper's on the same record.
 
-> **Open issue, `cwt` only.** The post-rotation noise of `cwt` differs by
-> 1–2% on 4 of 28 PNR stations between Linux and macOS with identical library
+> **Open issue, `cwt` only.** The noise spectrum after
+> [the noise-level correction](#raising-the-noise-level) differs by 1–2% on 4
+> of 28 [PNR](#notation-pnr) stations between Linux and macOS with identical library
 > versions. Its signal amplitudes and frequency axis reproduce exactly. Every
 > other estimator reproduces exactly. Tracked in `REFACTOR_PLAN.md` §4.4.4.
 
@@ -146,9 +157,9 @@ length, Nyquist ([§3](#3-spectral-estimation)). `Spectrum.to_kind` applies it
 per bin.
 
 `core.Spectrum` carries `FAS`. **The pipeline converts to `MAGNITUDE`**,
-because $\Omega$ is defined in it: the long-period plateau of the displacement
-spectrum is $\lvert X(f\!\to\!0)\rvert = \lvert\int u\,\mathrm{d}t\rvert$ and
-$M_0 \propto \Omega$. To read $\Omega$ from `core.Spectrum.amp`, halve it.
+because $\Omega$, the long-period plateau of the displacement spectrum, is
+defined in it: $\Omega = \lvert X(f\!\to\!0)\rvert = \lvert\int u\,\mathrm{d}t\rvert$,
+and the seismic moment $M_0 \propto \Omega$ ([§9](#9-moment-and-magnitude)). To read $\Omega$ from `core.Spectrum.amp`, halve it.
 Reading a folded plateau as $\Omega$ puts $M_0$ out by two, 0.2 magnitude
 units.
 
@@ -168,7 +179,8 @@ record's own $f_{\min}$ and $f_{\max}$.
 
 **Expect fewer bins than requested.** `n_bins` counts bin *edges*, so it gives
 at most `n_bins - 1` intervals, and empty bins are dropped. The shipped
-`n_bins = 151` gives 104 on a typical PNR window; 101 gives 75.
+`n_bins = 151` gives 104 on a typical [PNR](#notation-pnr) window; 101 gives
+75.
 
 The average is **geometric**:
 
@@ -183,7 +195,8 @@ $$i(f) = \left\lfloor \frac{\log_{10} f - \log_{10} f_{\min}}{\Delta \log_{10} f
 
 ### Rescaling
 
-The noise is put on the signal window's footing:
+A shorter window spreads the same power over fewer frequency samples, so the
+noise amplitudes are scaled by the ratio of the two windows' sample counts:
 
 $$A_{\text{noise}} \leftarrow A_{\text{noise}} \sqrt{N_{\text{signal}} / N_{\text{noise}}}$$
 
@@ -194,9 +207,12 @@ frequency ([§7, Resolution floor](#resolution-floor)).
 
 ### Raising the noise level
 
-A recorded noise window can understate the noise beneath a strong signal.
-`core.noise.NOISE_MODELS` maps names to correction methods, each given
-frequencies, noise and signal and returning a multiplicative factor.
+A recorded noise window can understate the noise beneath a strong signal, so
+the noise spectrum is raised toward the signal spectrum before the band is
+chosen. The code calls this noise rotation. `core.noise.NOISE_MODELS` maps
+names to methods; each takes the frequencies and the noise and signal
+amplitudes, and returns a factor per frequency by which the noise amplitudes
+are multiplied.
 
 | Name | Status | Assumption |
 |---|---|---|
@@ -207,20 +223,22 @@ frequencies, noise and signal and returning a multiplicative factor.
 The choice propagates into every bandwidth and every $\Omega$. `none` is the
 baseline to compare the others against.
 
-**`boost`** lifts the low and high halves independently until each touches the
-signal, then keeps the larger of the two at every frequency. Each bin is
-mapped onto a scale $s(f)$ running from $\approx 0$ at one end of the band to
-$\approx 1$ at the other, and the noise is raised by
+**`boost`** splits the spectrum at the signal's amplitude-weighted mean
+frequency. In each half it raises the noise until, at some frequency, the
+noise amplitude reaches the signal amplitude; it then keeps the larger of the
+two raised spectra at every frequency. Frequency is mapped linearly onto a
+ramp $s(f)$ from $0.001$ at the lowest frequency to $1.001$ at the highest
+(reversed for the high half), and the noise amplitude $A$ is raised by
 
 $$A'(f) = A(f)\,s(f)^{-\eta}$$
 
-The exponent is the smallest $\eta$ at which any bin in the half reaches the
-signal, computed directly:
+The exponent is the smallest $\eta$ at which the noise reaches the signal
+amplitude $S$ at any bin in the half, computed directly:
 
 $$\boxed{\;\eta^\star = \min_{i \,:\, s_i < 1} \frac{\ln(S_i/A_i)}{-\ln s_i}\;}$$
 
-with $\eta^\star = 0$ when some bin already has $A \ge S$, and no lift when no
-bin has $s < 1$.
+with $\eta^\star = 0$ when some bin already has $A \ge S$, and no change when
+no bin has $s < 1$.
 
 ### The rotate method
 
@@ -229,26 +247,30 @@ tilts the noise spectrum about its low-frequency end:
 
 $$Y'(\theta) = X\sin\theta + Y\cos\theta + Y_0\,\theta$$
 
-The $Y_0\theta$ term anchors the rotation at the low-frequency end. One angle
-is found for each half and the larger result kept at every frequency. The
-touching angle has no closed form; it is bracketed on a coarse grid and
-bisected to $10^{-12}$.
+The $Y_0\theta$ term anchors the rotation at the low-frequency end. As in
+`boost`, the spectrum is split at the signal's amplitude-weighted mean
+frequency, one angle is found for each half, and the larger result is kept at
+every frequency. The angle is the smallest at which the rotated noise reaches
+the signal at some bin; it has no closed form, and is bracketed on a coarse
+grid and bisected to $10^{-12}$.
 
 `rotate` assumes the recorded noise has the wrong *slope*; `boost` assumes it
-has the wrong *level*. On the 28 PNR windows they disagree on 25, `rotate`
-always narrower: `LV.L002..HHE` runs 1.51–38.60 Hz under `boost` and
-1.51–13.87 Hz under `rotate`. It takes the low/high split from the signal,
-not the noise ([REFACTOR_PLAN §4.5.3](https://github.com/sgjholt/SpecMod/blob/main/docs/REFACTOR_PLAN.md)).
+has the wrong *level*. On the 28 [PNR](#notation-pnr) windows the selected
+bands differ on 25, `rotate` always narrower: `LV.L002..HHE` runs
+1.51–38.60 Hz under `boost` and 1.51–13.87 Hz under `rotate`.
 
 ## 7. Signal-to-noise and bandwidth
 
-The ratio is taken bin by bin on the binned spectra, which share bin edges
-because the noise was moved onto the signal's axis before binning:
+The signal-to-noise ratio is taken bin by bin on the log-binned spectra
+([§5](#5-log-binning)), which share bin edges because the noise was
+interpolated onto the signal's frequency axis before binning:
 
 $$R_i = \bar{A}^{\,\text{signal}}_i \big/ \bar{A}^{\,\text{noise}}_i$$
 
-`core.bandwidth.BANDWIDTH_SELECTORS` maps names to the methods that choose the
-band, set by `[snr] bandwidth_method`:
+$R_{\min}$ is `[snr] tolerance` (default 3). The band, the frequency range the
+source model is fitted over ([§8](#8-source-model)), is chosen by one of the
+methods in `core.bandwidth.BANDWIDTH_SELECTORS`, set by
+`[snr] bandwidth_method`:
 
 `peak` — **the default**
 : Walk outward from the bin with the highest ratio until $R_i$ falls below
@@ -256,49 +278,55 @@ band, set by `[snr] bandwidth_method`:
 
 `widest`
 : The widest contiguous run of bins with $R_i \ge R_{\min}$, bridging gaps of
-  a single failing bin, subject to `min_width` (default 3).
+  a single failing bin, at least `min_width` bins wide (default 3).
 
 `fixed`
 : The band named in `[snr] fixed_band`, intersected with the frequencies
-  present, whatever the ratio. The pair records `band_imposed` in its
-  metadata.
+  present, whatever the ratio. The `SpectrumPair` records `band_imposed` in
+  its metadata.
 
 On a spectrum with a wide low-frequency passing run beneath a narrow
 high-SNR peak, `peak` and `widest` return disjoint bands. The selector is
-recorded in the configuration stamp on every output.
+recorded in the configuration every output carries.
 
-An automatic selector returns nothing, not a band plus a flag, when no band
-survives. The two limits below can also reject a pair outright.
+An automatic selector returns no band when none passes, and the signal-noise
+pair is then rejected. The resolution floor and the Nyquist ceiling below can
+also reject a pair.
 
 ### Resolution floor
 
-The low edge of the band is clamped to
+The low edge of the band is raised, if needed, to the lowest frequency both
+the signal and the noise windows resolve:
 
 $$f_{\text{low}} \ge \max\bigl(\min f^{\text{signal}},\; \min f^{\text{noise}}\bigr)$$
 
-excluding the region where the noise is `np.interp`'s repeated edge value. Set
-`snr.resolution_floor = false` to turn it off.
+Below the noise window's own lowest frequency the noise amplitude is not a
+measurement but the edge value `np.interp` repeats
+([§6, Rescaling](#rescaling)). Set `[snr] resolution_floor = false` to turn the
+floor off.
 
 ### Nyquist ceiling
 
-Approaching Nyquist, signal and noise roll off into the
-anti-alias filter together, so $R_i$ can stay above $R_{\min}$ where neither
-is informative. The ceiling is
+Approaching the Nyquist frequency, signal and noise roll off into the
+recorder's anti-alias filter together, so $R_i$ can stay above $R_{\min}$
+where neither is informative. With $f_s$ the sampling rate, the high edge of
+the band is capped at
 
 $$f_{\text{high}} \le \tfrac{1}{2} f_s \cdot \phi$$
 
 where $\phi$ is `[snr] max_nyquist_fraction`, unset by default. It is a
 fraction because the roll-off moves with the sampling rate. It applies after
 the band selector and the resolution floor, to every selector including
-`fixed`. On the PNR
-event, $\phi = 0.8$ moves 10 of 28 bands and changes the fitted corner
-frequency by a median of 16%. The [tutorial](tutorial/specmod-tutorial.ipynb)
+`fixed`. On the [PNR](#notation-pnr) event, $\phi = 0.8$ moves 10 of 28
+bands and changes the fitted corner frequency by a median of 16%. The [tutorial](tutorial/specmod-tutorial.ipynb)
 compares it with raising $R_{\min}$.
 
 ## 8. Source model
 
-Fitted in $\log_{10}$ space over the selected band. The generalised
-Boatwright source shape is
+The model is fitted to $\log_{10}$ amplitude over the band chosen in
+[§7](#7-signal-to-noise-and-bandwidth). Its parameters are $\Omega$, the
+long-period displacement plateau; $f_c$, the corner frequency; and $t^\ast$,
+the path attenuation. The generalised Boatwright source shape is
 
 $$\log_{10} S(f) = \log_{10}\Omega - \frac{1}{\gamma}\log_{10}\!\left[1 + \left(\frac{f}{f_c}\right)^{\gamma n}\right]$$
 
@@ -307,8 +335,8 @@ a frequency-independent $t^\ast$,
 
 $$\log_{10} D(f) = -\frac{\pi f t^\ast}{\ln 10}$$
 
-(or $f^{1-a}$ in the frequency-dependent variant), and the motion term converts
-from displacement:
+(or $f^{1-a}$ in the frequency-dependent variant, with exponent $a$), and the
+motion term converts the displacement model to the ground motion recorded:
 
 $$\log_{10} G(f) = \begin{cases} 0 & \text{displacement} \\ \log_{10}(2\pi f) & \text{velocity} \\ 2\log_{10}(2\pi f) & \text{acceleration}\end{cases}$$
 
@@ -316,28 +344,29 @@ The fitted model is their sum:
 
 $$\log_{10} A(f) = \log_{10} S(f) + \log_{10} D(f) + \log_{10} G(f)$$
 
-Free parameters are $\Omega$, $f_c$ and $t^\ast$, minimised with Powell's
-method by default.
+$\Omega$, $f_c$ and $t^\ast$ are fitted, with Powell's method by default.
 
 > **Adding a source model.** Madariaga has the same spectral shape as Brune,
 > $(\gamma, n) = (1,2)$; it differs in the constant relating $f_c$ to source
-> radius. That scaling belongs to the model as a named property. See
-> `REFACTOR_PLAN.md` §4.6.5.
+> radius, which a model carries as `SourceModel.corner_frequency_coefficient`.
+> See `REFACTOR_PLAN.md` §4.6.5.
 
 ---
 
 ## 9. Moment and magnitude
 
-`specmod.magnitude` turns each channel's $\Omega$ into a seismic moment and a
-moment magnitude:
+`specmod.magnitude` turns each channel's fitted plateau $\Omega$
+([§8](#8-source-model)) into a seismic moment and a moment magnitude:
 
 $$M_0 = \frac{4\pi\rho\beta^3 R_0}{\Theta F}\cdot\frac{\Omega}{G(R)}
 \qquad\text{[N m]}$$
 
 $$M_w = \tfrac{2}{3}\left(\log_{10} M_0 - 9.1\right)$$
 
-$G(R)$ is the geometrical spreading ([`specmod.spreading`](api.md)), which
-corrects the observed plateau to the reference distance $R_0$. The magnitude
+$G(R)$ is the geometrical spreading at source-station distance $R$
+([`specmod.spreading`](api.md)), which corrects the observed plateau to the
+reference distance $R_0$. $\rho$, $\beta$, $\Theta$ and $F$ are in
+[the table below](#the-constants). The magnitude
 relation is Hanks and Kanamori (1979).
 
 ### The constants
@@ -371,8 +400,8 @@ itself and raises `ValueError` on a non-positive plateau. $\Omega$ is the
 
 ### Station values, then an event value
 
-`station_moments` appends `m0` and `mw` per channel. `event_magnitude`
-aggregates them. The default follows Holt (2019) §2.2:
+`station_moments` adds `m0` and `mw` columns, one value per channel, to a fit
+table. `event_magnitude` aggregates them into one value for the event. The default follows Holt (2019) §2.2:
 
 - the **sample mean of station magnitudes**, excluding anything beyond
   `outlier_sigma` (default 2.5) standard deviations, in a single pass;
@@ -391,6 +420,7 @@ each event's depth, read a layered model and pass it with the depth:
 from specmod.magnitude import LayeredMedium, MediumConstants, event_magnitude
 
 wus = LayeredMedium.from_model96("WUS.model96")
+staged = fit_event(spectra)  # specmod.staged.fit_event, the two-stage fit
 event = event_magnitude(
     staged,
     medium=wus,
@@ -418,10 +448,12 @@ provisional until §4.7 of `REFACTOR_PLAN.md` is closed.
 
 ## Reproducibility
 
-The pipeline is continuous in its input: perturbing a record by $10^{-15}$
-moves the noise by $1.8\times10^{-11}$ and no band edge.
+Every stage is a continuous function of its input: perturbing a record by
+$10^{-15}$ moves the raised noise spectrum ([§6](#6-noise-rescaling-and-rotation))
+by $1.8\times10^{-11}$ and moves no edge of the selected band
+([§7](#7-signal-to-noise-and-bandwidth)).
 
 `tests/golden/pipeline_reference.json` records the full pipeline output over
-28 real windows and 5 estimators, and `tests/test_golden_reference.py` checks
+the 28 [PNR](#notation-pnr) windows and 5 estimators, and `tests/test_golden_reference.py` checks
 every change against it. Regenerate with `python tools/make_golden.py`, and
 say in the commit message what moved and why.

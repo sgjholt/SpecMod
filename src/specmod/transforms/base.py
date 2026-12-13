@@ -143,7 +143,8 @@ def resolve_n_fft(n_fft: int | str | None, n_samples: int) -> int:
     Both exist because padding to a fast length is purely a speed knob here:
     the normalisation is keyed off the record duration, so padding changes the
     frequency sampling and nothing else. Cut windows have arbitrary lengths and
-    a prime one is slow — measured across the 28 PNR S-windows, 1.77x.
+    a prime one is slow — measured across the 28 :data:`PNR <specmod.datasets.PNR_2019>`
+    S-windows, 1.77x.
 
     ``"fast"`` is preferred over ``"pow2"`` on measurement, not taste. A power
     of two overshoots: for a 65537-sample record it pads to 131072, doubling

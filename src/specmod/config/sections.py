@@ -216,7 +216,8 @@ class SnrConfig:
     #: How the gate measures the ratio in each band. ``"unbinned"`` divides the
     #: mean unbinned amplitudes, as 0.1.1 did. ``"binned"`` divides the means
     #: of the smoothed spectra the band search uses. The two can differ where
-    #: a band edge falls inside a log bin: by up to 19% in one band on the PNR
+    #: a band edge falls inside a log bin: by up to 19% in one band on the
+    #: :data:`PNR <specmod.datasets.PNR_2019>`
     #: windows, without changing which pairs pass there.
     band_snr_method: Literal["unbinned", "binned"] = "unbinned"
 
@@ -350,7 +351,8 @@ class GeometryConfig:
     #: assumes every sensor is at the surface; for a borehole it is wrong by
     #: the burial depth.
     #:
-    #: The two differ most at short range: on the PNR data the nearest station
+    #: The two differ most at short range: on the
+    #: :data:`PNR <specmod.datasets.PNR_2019>` data the nearest station
     #: is 1.02 km epicentral against 2.30 km hypocentral.
     #:
     #: ``rrup`` and ``rjb`` are registered and raise: both need a rupture

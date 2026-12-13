@@ -46,7 +46,7 @@ are made, the release workflow opens a release PR and stops.
 
 2. **Let Actions open pull requests.** Settings → Actions → General →
    Workflow permissions → tick *Allow GitHub Actions to create and approve pull
-   requests*. A fallback for when the token lapses.
+   requests*. A fallback for when `RELEASE_PLEASE_TOKEN_SPECMOD` lapses.
 
 3. **Create the `pypi` environment.** Settings → Environments → New
    environment → `pypi`.

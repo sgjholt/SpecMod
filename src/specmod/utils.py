@@ -63,7 +63,8 @@ def read_pyrocko(path: str | PathLike[str]) -> dict[str, dict[str, UTCDateTime]]
 
     Keyed **per sensor**, not per channel. An arrival is an observation of one
     sensor, and the component it was picked on is incidental — on the shipped
-    PNR file every station has P on ``HHZ`` and S on ``HHN``, so keying by full
+    :data:`PNR <specmod.datasets.PNR_2019>` file every station has P on ``HHZ`` and S on
+    ``HHN``, so keying by full
     SEED id would leave the horizontals with no S at all.
 
     The location code stays in the key, because that is what distinguishes two

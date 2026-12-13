@@ -103,7 +103,8 @@ class FitSpectra:
         the caller had to remember ``fit_spectra(method="powell")`` — which the
         tutorial does and nothing enforced.
 
-        It matters. On the 28 PNR windows lmfit's default returns a **negative
+        It matters. On the 28 :data:`PNR <specmod.datasets.PNR_2019>` windows lmfit's
+        default returns a **negative
         corner frequency** on one station where Powell does not; a corner
         frequency below zero is not a degraded measurement but a meaningless
         one, and nothing downstream rejects it.

@@ -1,13 +1,16 @@
 # Upgrading
 
-What changes between releases, and what to do about it.
+What changes between releases, and what to do about it. Measurements quoted
+here are on PNR, the Mw 2.9 Preston New Road earthquake of 2019 that the
+[tutorial](tutorial/specmod-tutorial.ipynb) processes: 28 horizontal-component windows at 14 stations.
 
 ## From 0.8 to the next release
 
 **Nothing moves unless a configuration sets one of the settings below.** With
 no study file or `specmod.toml`, every result is the same as in 0.8.
 
-**`[snr] assert_bandwidths` is applied.** With it on, a pair is rejected
+**`[snr] assert_bandwidths` is applied.** With it on, a signal-noise
+`SpectrumPair` is rejected
 unless its signal-to-noise ratio is at least `[snr] tolerance` in every band
 of `[snr] bands`. Before, the setting was accepted and did nothing. The ratio
 in each band is the mean unbinned signal amplitude over the mean unbinned
@@ -17,10 +20,13 @@ configuration that turned it on, such as `studies/magna_2020_paper.toml`, now
 selects fewer pairs. Outside configuration, pass `require_bands=[(2, 4), ...]`
 to `SpectrumPair.compare`.
 
-The new `[snr] band_snr_method = "binned"` measures each band on the smoothed
-spectra the band search uses instead. On the PNR windows a band's ratio
+The new `[snr] band_snr_method = "binned"` measures each band on the
+log-binned spectra used to choose the fitting band
+([band selection](processing.md#7-signal-to-noise-and-bandwidth)) instead. On
+the PNR windows a band's ratio
 differs between the two by up to 19%, and no pair changes verdict. The Magna
-study pins `"unbinned"`, which reproduces the paper's selection.
+study file, `studies/magna_2020_paper.toml`, sets `"unbinned"`, which
+reproduces the paper's selection.
 
 **The windowing functions read `[windows]`.** Each argument left unset comes
 from the configuration:
@@ -36,11 +42,11 @@ from the configuration:
 
 `arrival_distance` is new, `"repi"` as shipped, and separate from
 `[geometry] distance_measure`, which weights the event fit. The Magna study
-sets both to `"rhyp"`.
+file sets both to `"rhyp"`.
 
 The shipped settings equal the old literal defaults, so a call without a
 configuration cuts the same windows. A configuration that set any of these
-now changes the cut, as the Magna study's `s_velocity = 3.4` and
+now changes the cut, as the Magna study file's `s_velocity = 3.4` and
 `noise_shift = 0.5` do. `refine_percentiles` is a new argument of `s_window`
 and `p_window`.
 
@@ -101,7 +107,8 @@ stream.merge(method=1)   # or select the segment to keep
 ```
 
 **New: `plot_loss` and `plot_loss_set`** in `specmod.plotting` draw the misfit
-around a fit. The tutorial's *Is the value constrained?* shows both.
+around a fit. The [tutorial](tutorial/specmod-tutorial.ipynb)'s *Is the value constrained?* shows
+both.
 
 **Reading pre-0.7 directory names is kept until 1.0**, not removed in 0.8 as
 the 0.7.0 notes said.
@@ -171,10 +178,12 @@ They were `multitaper` and `log_bins`. Nothing is renamed; **every result
 changes** unless your configuration already pinned both.
 
 The two do different jobs. The estimator sets the spectrum that is fitted.
-The smoother sets the band the fit is confined to — the signal-to-noise ratio
-and the gate are computed on the smoothed spectra — but **by default the fit
-reads the unsmoothed spectrum inside that band** (`[fitting] fit_bins = false`),
-so the smoother reaches the result only through the band.
+The smoother sets the band the fit is confined to, since the signal-to-noise
+ratio that chooses the band
+([band selection](processing.md#7-signal-to-noise-and-bandwidth)) is computed
+on the smoothed spectra. **By default the fit reads the unsmoothed spectrum
+inside that band** (`[fitting] fit_bins = false`), so the smoother affects the
+result only through the band.
 
 On the 28 PNR channels, each fitted independently on velocity, against the old
 pair:
@@ -202,7 +211,7 @@ method = "log_bins"
 **`[fitting] fit_bins = true` fits the smoothed spectrum instead.** Under
 Konno–Ohmachi that is the same frequencies with the scatter averaged down; on
 PNR the per-station range becomes −0.25 to +0.15. Neighbouring smoothed points
-share samples, so they are not independent. The tutorial's *What the fit
+share samples, so they are not independent. The [tutorial](tutorial/specmod-tutorial.ipynb)'s *What the fit
 reads* compares the two.
 
 **New: `specmod.config.using()`**, a context manager that holds one

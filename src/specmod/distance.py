@@ -1,7 +1,8 @@
 """Source-to-site distance, as a registry rather than a stat name.
 
 Which distance you mean is a modelling choice, and at short range it is not a
-small one. On the PNR data the nearest station is **1.02 km epicentral against
+small one. On the :data:`PNR <specmod.datasets.PNR_2019>` data the nearest station is
+**1.02 km epicentral against
 2.30 km hypocentral** — a factor of 2.24 — while the farthest agree to 1.004.
 Anything weighted by inverse distance, or corrected for geometric spreading,
 therefore depends on the choice most strongly at exactly the station that
@@ -18,7 +19,8 @@ computed:
 
 **Use epicentral when sensor depths are unknown.** ``rhyp`` is built from the
 source depth and the station *elevation*, so it assumes every sensor is at the
-surface; for a borehole it is wrong by the burial depth. The PNR inventory
+surface; for a borehole it is wrong by the burial depth. The
+:data:`PNR <specmod.datasets.PNR_2019>` inventory
 records channel ``depth`` as the placeholder ``123456.0``.
 
 Finite-fault measures

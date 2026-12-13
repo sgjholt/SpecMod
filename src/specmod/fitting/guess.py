@@ -170,7 +170,8 @@ def _plateau_through(
     ``llpsp`` is the displacement plateau, and the spectrum being fitted is
     usually not displacement. In velocity the peak sits at
     ``2 pi fc Omega / 2**(1/gamma)``, less whatever attenuation has taken by
-    then, so the peak amplitude is not the plateau: on the 28 PNR channels it
+    then, so the peak amplitude is not the plateau: on the 28
+    :data:`PNR <specmod.datasets.PNR_2019>` channels it
     is a median 1.08 dex above this value.
 
     The model is asked rather than that formula written per source, per

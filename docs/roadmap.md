@@ -128,16 +128,17 @@ weights each sample by its share of the log axis by default
 
 ### The default is FFT with Konno-Ohmachi smoothing
 
-The shipped pair was multitaper with log-binning. Measured on the 28 PNR
-channels, each fitted independently on velocity, against that pair:
+The default estimator and smoother were multitaper and log-binning. Measured
+on the 28 windows of the PNR tutorial event, each fitted independently on
+velocity, against that pair:
 
 | | Median ΔMw | Per-station ΔMw | `fc` ratio, median (range) |
 |---|---|---|---|
 | `fft` + `log_bins` | −0.079 | −0.71 to +0.23 | 0.91 (0.18 to 3.9) |
 | `fft` + `konno_ohmachi` | −0.068 | −0.25 to +0.19 | 0.82 (0.17 to 3.5) |
 
-The two FFT rows fit identical amplitudes and differ only in the band, which
-Konno–Ohmachi makes wider. **Every result moves** unless a configuration pinned
+The two FFT rows fit identical amplitudes and differ only in the frequency
+band fitted, which Konno–Ohmachi makes wider. **Every result moves** unless a configuration pinned
 both settings; [Upgrading](upgrading.md#from-05-to-06) has what to pin.
 
 ### A configuration can be held across an ambient read

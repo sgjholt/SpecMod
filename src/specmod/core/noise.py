@@ -5,12 +5,14 @@ which widens the selected band, particularly at the low end where ``Omega`` is
 read. Each model here takes the frequencies, the noise amplitudes and the
 signal amplitudes, and returns a factor per frequency by which the noise
 amplitudes are multiplied, in both the log-binned and the unbinned noise
-spectrum. :data:`NOISE_MODELS` maps names to
-implementations and :func:`get_noise_model` resolves one.
+spectrum. :data:`NOISE_MODELS` maps names to implementations and
+:func:`get_noise_model` resolves one. ``docs/processing.md`` §6 describes the
+methods with their equations.
 
 ``boost``
-    The default, legacy ``ROT_METHOD = 2``. Lifts the low and high tails
-    independently until each touches the signal.
+    The default, legacy ``ROT_METHOD = 2``. Raises the noise below and above
+    the signal's amplitude-weighted mean frequency independently, each until
+    the noise amplitude reaches the signal amplitude at some frequency.
 ``rotate``
     Legacy ``ROT_METHOD = 1``. Rotates the log-log spectrum about its
     low-frequency end.
@@ -23,8 +25,10 @@ The model's assumption propagates into every bandwidth and every ``Omega``.
 The boost method
 ----------------
 
-Raises the low and high tails independently until each touches the signal,
-then keeps the larger of the two at every frequency.
+Splits the spectrum at the signal's amplitude-weighted mean frequency
+(:func:`centroid_frequency`). In each half it raises the noise until, at some
+frequency, the noise amplitude reaches the signal amplitude, then keeps the
+larger of the two raised spectra at every frequency.
 
 **It assumes** the noise beneath the signal has the recorded noise's spectral
 shape, scaled by a power of a frequency ramp.
@@ -311,7 +315,7 @@ class NoiseModel(Protocol):
 
 @dataclass(frozen=True)
 class BoostNoise:
-    """The default: lift each tail until it touches the signal.
+    """The default: raise the noise below and above the signal's mean frequency.
 
     See the module docstring for the assumption this encodes and
     :func:`boost_noise` for the derivation of the exponent.

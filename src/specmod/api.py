@@ -351,7 +351,8 @@ def fit_spectrum(
         from configuration, which is what :class:`specmod.fitting.FitSpectra`
         does — so a single-spectrum fit here matches the same station's fit in
         an event run. Naming it explicitly is what makes the call reproducible
-        somewhere else, and the default matters: on the 28 PNR windows lmfit's
+        somewhere else, and the default matters: on the 28
+        :data:`PNR <specmod.datasets.PNR_2019>` windows lmfit's
         own default returns a negative corner frequency on one station where
         the configured ``powell`` does not.
     weight_method
