@@ -2,10 +2,7 @@
 
 Every backend — FFT, Welch, multitaper, and later the CWT — returns a
 :class:`~specmod.core.spectrum.Spectrum` obeying the same contract, so a single
-test suite pins all of them. That is the point of the abstraction: the
-pre-refactor code called ``mtspec`` directly from ``Spectrum.__init__`` and
-threaded backend keyword arguments through three layers of public API, so there
-was nowhere for a shared contract to live.
+test suite checks all of them.
 
 The contract
 ------------
@@ -204,12 +201,9 @@ def one_sided_fas(
     if nfft % 2 == 0:
         fas[-1] /= 2.0
 
-    # Deliberately no rescaling for zero-padding. The DFT sums over the N
-    # non-zero samples whatever nfft is, so it approximates the same continuous
-    # transform `dt * sum(x_n exp(-2 pi i f t_n))` and merely evaluates it on a
-    # finer grid. Normalising by `dt` alone is what makes that true; scaling by
-    # any length ratio would reintroduce exactly the padding sensitivity that
-    # made the pre-refactor `psd_to_amp` wrong (§2.2).
+    # No rescaling for zero-padding: the DFT sums over the N non-zero samples
+    # whatever nfft is, so normalising by `dt` alone evaluates the same
+    # continuous transform on a finer grid.
     del duration, n  # normalisation depends on neither; kept for the signature
 
     if drop_dc:

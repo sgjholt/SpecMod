@@ -343,13 +343,10 @@ def load_pnr_2019() -> Dataset:
 def load(name: str, *, downloader: Any = None) -> Dataset:
     """Fetch a published dataset by name, from the cache after the first call.
 
-    Downloads are hash-checked by pooch: a corrupted or substituted archive
-    fails here rather than quietly becoming a new expected answer.
+    Downloads are hash-checked by pooch; a mismatch raises.
 
-    ``downloader`` is passed through to :func:`pooch.retrieve`. It exists so
-    the caching, hash check and unpacking can be exercised without a network —
-    pooch has no ``file://`` support — and so an operator behind an
-    authenticating proxy can supply their own.
+    ``downloader`` is passed through to :func:`pooch.retrieve`, for testing
+    without a network or for an authenticating proxy.
     """
     try:
         spec = REGISTRY[name]

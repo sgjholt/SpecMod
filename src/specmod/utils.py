@@ -1,13 +1,7 @@
 """Reading picks and catalogues, and looking at waveforms.
 
-What is left after the migration. The rotation machinery that used to live here
-— ``find_rotation_angle``, ``find_rotation_angle_v2``, ``rotate``,
-``rotate_noise_full``, ``get_centroid_freq`` and ``non_lin_boost_noise_func`` —
-is now :mod:`specmod.core.noise`, where the two methods are registered models
-rather than an integer flag. The SAC-discovery scaffolding that used to sit
-between them (``DataSet`` and its channel-ranking helpers, ``cps``,
-``path_to_utc``) had no callers anywhere and was hardcoded to another study's
-station codes; it is replaced by the acquisition layer in REFACTOR_PLAN §5.2.
+Noise rotation is in :mod:`specmod.core.noise`; acquisition is in
+:mod:`specmod.acquire`.
 """
 
 from __future__ import annotations
@@ -116,9 +110,8 @@ def picks_to_quakeml(
 ) -> Catalog:
     """The inverse: a pick mapping as an ``obspy`` ``Catalog``.
 
-    Used to convert a Snuffler marker file to the standard format once, rather
-    than teaching every consumer both. The location code ``--`` is written back
-    as an empty string, which is what StationXML and miniSEED use.
+    Converts a Snuffler marker file to QuakeML. The location code ``--`` is
+    written back as an empty string, as StationXML and miniSEED use.
     """
     event = Event(resource_id=event_id) if event_id else Event()
     for key, phases in sorted(picks.items()):
@@ -249,9 +242,8 @@ def plot_traces(
 def stream_distance_sort(st: Stream, dist_met: str = "repi") -> Stream:
     """A copy of ``st`` ordered by distance. Not in place.
 
-    Returns the stream unsorted, with a warning, when the traces carry no
-    distance — which is why the copy is taken on the way out rather than only
-    on the sorted path.
+    Returns an unsorted copy, with a warning, when the traces carry no
+    distance.
     """
     try:
         st = obspy.Stream(sorted(st, key=lambda x: x.stats[dist_met]))
@@ -274,18 +266,8 @@ def cat2kstyle(row: Any) -> str:
     """Catalogue date and time as dot-separated whole-number fields.
 
     Sub-second precision is dropped, because :func:`keith2utc` parses every
-    field with :func:`int`. It used to be dropped with a fixed ``[:-3]`` slice,
-    which silently assumed exactly two decimal places on the seconds:
-
-    * ``"13:09:31.00"`` worked,
-    * ``"13:09:31.000"`` left a trailing separator and made ``keith2utc``
-      raise ``invalid literal for int()``,
-    * ``"13:09:31"`` — no decimals at all — lost the **seconds**, quietly
-      returning 13:09 as though it were 13:09:31.
-
-    The last is the one worth fixing: it is a wrong answer rather than an
-    error, and a catalogue written without fractional seconds is not unusual.
-    Splitting on the decimal point handles all three.
+    field with :func:`int`. Seconds with any number of decimals, or none, are
+    handled.
     """
     date = row["Date"].replace("/", ".")
     time = row["Time"].split(".")[0].replace(":", ".")

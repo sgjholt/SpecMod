@@ -21,20 +21,14 @@ noise models and :mod:`specmod.transforms` handles estimators.
     would miss if the peak sits elsewhere.
 
 ``fixed``
-    The band you name. Not a selection at all — see :class:`FixedBandwidth`
-    for when ignoring the data is the right answer and what it costs.
+    The band you name, whatever the ratio. See :class:`FixedBandwidth`.
 
-Both automatic selectors walk while the *ratio* holds, which is why they can
-run to the top of the record: near Nyquist the signal and the noise are dying
-into the anti-alias roll-off together, so their ratio survives a region where
-neither carries information. Nothing in the walk knows that. The cap in
-``SnrConfig.max_nyquist_fraction`` is the answer to it, applied after
-selection rather than inside it — see :func:`cap_to_nyquist`.
+Both automatic selectors walk while the *ratio* holds, so they can run to the
+top of the record, where signal and noise roll off into the anti-alias filter
+together. ``SnrConfig.max_nyquist_fraction`` caps the high edge after
+selection; see :func:`cap_to_nyquist`.
 
-Returning ``None`` on failure is deliberate and differs from both legacy
-methods, which returned a band anyway and set a ``pass_snr`` flag beside it —
-so a caller reading the band without checking the flag got numbers that looked
-like a measurement.
+A selector returns ``None`` when no band survives.
 """
 
 from __future__ import annotations
@@ -79,21 +73,9 @@ class BandwidthSelector(Protocol):
 class PeakBandwidth:
     """Walk outward from the strongest bin until the ratio fails each way.
 
-    Ported from the legacy ``find_optimal_signal_bandwidth_2``, which is what
-    the shipped configuration has always used.
-
-    .. note::
-
-       **A latent bug in the original is fixed here, and it changes results.**
-       The legacy indexed the bin before the first failure with ``[...][0] - 1``
-       on a raw index array. When the failure was the bin *immediately* above
-       the peak that index is ``0``, so ``0 - 1`` wrapped to ``-1`` and
-       selected the *highest* frequency in the record instead of failing —
-       returning a band far wider than the data supports, silently. The same
-       wrap could not happen at the low end, where ``+ 1`` is used.
-
-       Here the walk stops where it should and returns ``None`` when there is
-       no room to walk.
+    Legacy ``find_optimal_signal_bandwidth_2`` (``BW_METHOD = 2``). Returns
+    ``None`` when the bin immediately above or below the peak fails, where the
+    legacy code returned a band to the top of the record.
     """
 
     @property
@@ -130,12 +112,8 @@ class PeakBandwidth:
 class WidestBandwidth:
     """The widest contiguous run above threshold, bridging short dips.
 
-    Replaces the legacy ``find_optimal_signal_bandwidth`` (``BW_METHOD = 1``),
-    which took percentiles of an integrated sign function with a retry loop.
-    Every step of that was discontinuous and they compounded: an edge could
-    move 13 bins between machines. It also lagged — on a clean 5-30 Hz passing
-    region it put the low edge at 9.41 Hz, and the low edge is what constrains
-    ``Omega``. This lands within one bin of the truth.
+    In place of legacy ``BW_METHOD = 1``. Continuous in its input; on a clean
+    5-30 Hz passing region it puts the low edge within one bin of 5 Hz.
     """
 
     max_gap: int = 1

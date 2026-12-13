@@ -30,10 +30,8 @@ def fittable_signal(pair: Any, id: str = "") -> Spectrumish | None:
     there. ``id`` names the station on it, since a frozen pair does not carry
     one of its own.
 
-    The ``getattr`` fallback below is what a spectrum-like object that is not
-    a pair takes — a bare view, or anything else presenting the same
-    attributes. It is not a legacy shim; it is what lets the fitter be given
-    something constructed by hand.
+    A spectrum-like object that is not a pair, such as one constructed by hand,
+    takes the ``getattr`` fallback below.
     """
     view = getattr(pair, "for_fitting", None)
     if view is not None:
@@ -200,9 +198,7 @@ def _plateau_through(
 def selected_band(spectrum: Any) -> tuple[float, float] | None:
     """The band to fit over, or ``None`` to fit everything available.
 
-    ``None`` rather than an empty array, because "no band survived" and "a band
-    from 0 to 0" are different claims and the legacy spelling — an empty
-    ``ubfreqs`` — could be read as either.
+    ``None`` rather than an empty array.
     """
     band = getattr(spectrum, "band", None)
     if band is None:

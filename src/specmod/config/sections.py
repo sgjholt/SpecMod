@@ -1,12 +1,8 @@
 """Configuration sections, grouped semantically by pipeline stage.
 
-Each section is a frozen dataclass owned by the stage it configures, replacing
-the flat dicts in the old ``config.py`` and the parameters that were previously
-reachable only as function defaults — or, in the case of the multitaper
-time-bandwidth product, not reachable at all.
+Each section is a frozen dataclass owned by the stage it configures.
 
-Defaults here reproduce the behaviour shipped before this refactor, not the
-values used for the published Magna run. Those live in
+Defaults are not the values of the published Magna run, which live in
 ``studies/magna_2020_paper.toml``. See ``docs/REFACTOR_PLAN.md`` §4.7 and §5.2.5.
 """
 
@@ -119,31 +115,28 @@ class TransformConfig:
     #: FFT since 0.6, paired with Konno-Ohmachi in ``[smoothing]``. This is the
     #: spectrum the fit reads; the smoother only chooses the band it is read
     #: over, unless ``[fitting] fit_bins`` is on. ``docs/upgrading.md`` has the
-    #: measured comparison, and REFACTOR_PLAN §8.1 the decision.
+    #: measured comparison.
     estimator: Literal[
         "multitaper", "fft", "welch", "cwt", "prieto", "quadratic", "mtspec"
     ] = "fft"
 
-    #: Multitaper. ``time_bandwidth`` was previously the literal 3 passed
-    #: positionally to mtspec, with no way to configure it.
+    #: Multitaper.
     time_bandwidth: float = 3.0
     n_tapers: int = 5
-    #: On by default: leakage suppression is the point of multitaper, and flat
-    #: weighting leaves the high-frequency floor ~287x high under a strong
-    #: low-frequency peak. See specmod.transforms.multitaper.
+    #: Adaptive weighting. Flat weighting leaves the high-frequency floor ~287x
+    #: high under a strong low-frequency peak. See specmod.transforms.multitaper.
     adaptive: bool = True
     #: Rescale the spectrum to integrate to the record variance, as mtspec and
-    #: Prieto's multitaper do. Needed to reproduce pre-refactor results; off by
-    #: default because it makes the Parseval check circular.
+    #: Prieto's multitaper do, to reproduce ``mtspec``-era results. With it on,
+    #: the Parseval check holds by construction.
     normalize_to_variance: bool = False
 
     #: FFT / Welch.
     taper: Literal["hann", "tukey", "boxcar"] = "tukey"
     taper_alpha: float = 0.05
     #: ``None`` for no padding, an integer, or "fast"/"pow2". Padding is a pure
-    #: interpolation here -- the normalisation is keyed off duration, not
-    #: len(freq), which is what the old psd_to_amp got wrong. Use "fast" to
-    #: avoid the slow FFT path on prime-length cut windows.
+    #: interpolation: the normalisation uses the duration. Use "fast" to avoid
+    #: the slow FFT path on prime-length cut windows.
     n_fft: int | str | None = None
     welch_segment_length: int | None = None
 
@@ -154,8 +147,7 @@ class TransformConfig:
     dj: float = 0.125
     mask_coi: bool = True
 
-    #: Drop the DC bin. The old code did this unconditionally and *before*
-    #: using len(freq) for normalisation, biasing amplitudes slightly.
+    #: Drop the DC bin.
     drop_dc: bool = True
 
 
@@ -182,8 +174,7 @@ class SmoothingConfig:
     ] = "konno_ohmachi"
 
     #: Log bin edges, for `log_bins`. ``None`` derives them from the record:
-    #: fmin from 1/T, fmax from Nyquist. The old code hardcoded 0.001-200 Hz
-    #: regardless.
+    #: fmin from 1/T, fmax from Nyquist.
     f_min: float | None = 0.001
     f_max: float | None = 200.0
     n_bins: int = 151
@@ -235,9 +226,6 @@ class SnrConfig:
     interpolate_noise: bool = True
 
     #: Names come from :data:`specmod.core.bandwidth.BANDWIDTH_SELECTORS`.
-    #: This said ``"integral"`` while the registry said ``"widest"``, from the
-    #: period when the selector was still a percentile of a sign integral —
-    #: a config value that named nothing the code would accept.
     bandwidth_method: Literal["widest", "peak", "fixed"] = "peak"
 
     #: The band ``bandwidth_method = "fixed"`` uses, in Hz. Required by that
@@ -248,18 +236,11 @@ class SnrConfig:
     #: frequency. ``None`` — the shipped default — leaves the selector's
     #: answer alone.
     #:
-    #: Both automatic selectors walk outward while the signal-to-noise *ratio*
-    #: holds, and near Nyquist the signal and the noise roll off together, so
-    #: the ratio can survive a region where neither is informative. On the
-    #: tutorial event the median high edge lands at 66% of Nyquist and five of
-    #: 28 pairs run past 90%, which is the anti-alias filter being fitted as a
-    #: source spectrum. ``0.8`` is a reasonable starting point; the right value
-    #: is a property of the instrument, not of this package, which is why
-    #: nothing is imposed by default.
-    #:
-    #: A fraction rather than a frequency because a network mixes sampling
-    #: rates — the tutorial's runs at both 100 and 200 Hz — and the roll-off
-    #: this guards against moves with the rate.
+    #: Near Nyquist the signal and the noise roll off into the anti-alias
+    #: filter together, so the ratio can stay above threshold where neither is
+    #: informative. ``0.8`` is a starting point; the right value depends on the
+    #: instrument. A fraction, because the roll-off moves with the sampling
+    #: rate.
     max_nyquist_fraction: float | None = None
 
     #: Impose a low-frequency floor from the window length (~1/T), or the cone
@@ -297,21 +278,15 @@ class FittingConfig:
     fit_bins: bool = False
     weight_method: Literal["none", "log"] = "none"
 
-    #: Initial guesses that were hardcoded in ModelGuess.
+    #: Initial guesses.
     initial_t_star: float = 0.01
     initial_alpha: float = 1e-5
 
     #: Lower bounds on the fitted parameters that have one physically.
     #:
-    #: A negative ``t*`` says the wave gained energy travelling; a corner
-    #: frequency at or below zero is not a poor measurement but a meaningless
-    #: one. Neither is prevented by the misfit surface, and lmfit will return
-    #: either if the surface leans that way — with the shipped multitaper
-    #: default it returned ``fc = -4.45 Hz`` on one PNR station.
-    #:
-    #: Zero rather than a small positive number, deliberately: a parameter that
-    #: lands *on* its bound is flagged by ``pass_fitting``, so the fit is
-    #: rejected rather than reported as a corner frequency of nothing.
+    #: A negative ``t*`` or a non-positive corner frequency is meaningless, and
+    #: the misfit surface does not prevent either. A parameter that lands on
+    #: its bound fails ``pass_fitting``.
     t_star_min: float = 1e-4
     corner_frequency_min: float = 0.0
 
@@ -352,8 +327,7 @@ class FittingConfig:
 class VizConfig:
     """Plotting.
 
-    ``PLOT_COLUMNS`` was previously defined in *both* the SPECTRAL and FITTING
-    dicts, and the two copies could disagree. One home makes that impossible.
+    ``plot_columns`` is the number of columns in a multi-panel figure.
     """
 
     plot_columns: int = 3
@@ -363,28 +337,21 @@ class VizConfig:
 class GeometryConfig:
     """Source-to-site geometry.
 
-    Its own section because more than one stage needs it. Distance feeds the
-    ensemble weighting of the two-stage fit (:mod:`specmod.staged`) and the
-    geometric spreading a moment calculation corrects for, and a setting two
-    consumers each keep their own copy of is how the two come to disagree.
-
-    It lived in ``[windows]`` until there was a second reader, which was the
-    wrong home even then: cutting a window does not depend on how distance is
-    measured.
+    Distance feeds the ensemble weighting of the two-stage fit
+    (:mod:`specmod.staged`) and the geometric spreading a moment calculation
+    corrects for. Arrival timing has its own setting,
+    ``[windows] arrival_distance``.
     """
 
     #: Which distance, resolved through :data:`specmod.distance.DISTANCE_MEASURES`.
     #:
-    #: ``repi`` is the default and is the honest one wherever sensor depths are
-    #: not known. ``rhyp`` is built from the source depth and the station
-    #: *elevation*, so it assumes every sensor sits at the surface — for a
-    #: borehole deployment that is wrong by the burial depth, and nothing in
-    #: the metadata says so.
+    #: ``repi`` is the default, for when sensor depths are not known. ``rhyp``
+    #: is built from the source depth and the station *elevation*, so it
+    #: assumes every sensor is at the surface; for a borehole it is wrong by
+    #: the burial depth.
     #:
-    #: The choice is not a detail at short range: on the PNR data the nearest
-    #: station is 1.02 km epicentral against 2.30 km hypocentral, a factor of
-    #: 2.24, while the farthest agree to 1.004 — so anything weighted by inverse
-    #: distance is most sensitive to it exactly where it matters most.
+    #: The two differ most at short range: on the PNR data the nearest station
+    #: is 1.02 km epicentral against 2.30 km hypocentral.
     #:
     #: ``rrup`` and ``rjb`` are registered and raise: both need a rupture
     #: surface, and for a point source they degenerate to ``rhyp`` and ``repi``.

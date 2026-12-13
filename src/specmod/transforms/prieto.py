@@ -1,16 +1,12 @@
 """Backend for Prieto's ``multitaper`` package.
 
-The direct successor to the Fortran library that ``mtspec`` wrapped, by the same
-author and pure Python. It is worth having alongside
-:class:`~specmod.transforms.multitaper.MultitaperEstimator` for three reasons:
+The pure-Python successor to the Fortran library that ``mtspec`` wrapped, by
+the same author. It provides, beyond
+:class:`~specmod.transforms.multitaper.MultitaperEstimator`:
 
-1. **It is the closest available proxy for pre-refactor behaviour.** ``mtspec``
-   wrapped the same lineage, so when the phase-0 comparison asks "did the old
-   code do this", this is the cheapest way to ask.
-2. **Jackknife confidence intervals** and the **F-test for spectral lines**,
-   which the native implementation does not provide.
-3. It is an independent implementation, so disagreement between the two is
-   informative rather than invisible.
+1. **The closest proxy for ``mtspec`` behaviour.**
+2. **Jackknife confidence intervals** and the **F-test for spectral lines**.
+3. An independent implementation to compare against.
 
 Installed with ``pip install specmod[multitaper]``.
 

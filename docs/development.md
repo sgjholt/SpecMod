@@ -1,10 +1,7 @@
 # Developer guide
 
-Everything needed to work on SpecMod: the tools, the loop, the conventions,
-and — the part that is easiest to get wrong — where development stops and
-releasing begins.
-
-This page is the hub. The three companions are
+Working on SpecMod: the tools, the loop, the conventions, and where
+development stops and releasing begins. The companion pages are
 [Documentation workflow](documentation.md) (previewing, publishing, versions),
 [Releasing the software](releasing.md) (tags, PyPI, DOI) and
 [Publishing a dataset](releasing-data.md) (`data-v*` artefacts).
@@ -36,12 +33,8 @@ pre-commit install                       # both hook types; see below
 pytest -m "not dataset and not notebook" # ~3 minutes, should be all green
 ```
 
-Four things about that, in order of how often they bite:
-
-1. **`pre-commit install` is a required step, not a nicety.** It installs the
-   `pre-commit` *and* `commit-msg` hooks — the config names both stages under
-   `default_install_hook_types`, because a plain `pre-commit install` used to
-   wire only the first and left the commit-msg check inert.
+1. **`pre-commit install` is required.** It installs the `pre-commit` and
+   `commit-msg` hooks (`default_install_hook_types` names both).
 2. **Install with `[dev]`, not bare.** The I/O suite needs `h5py` and
    `pyarrow`, which `[dev]` pulls in; CI does the same.
 3. **`-m "not dataset and not notebook"`** is what CI runs. `dataset` tests
@@ -85,12 +78,8 @@ tutorial/             the tutorial notebook and its data
 stubs/                hand-written ObsPy type stubs
 ```
 
-One file that is not what it looks like:
-
-- **`docs/REFACTOR_PLAN.md`** is a working document, deliberately excluded from
-  the built site. It records decisions, the measurements behind them, and an
-  audit (§6.6) of claims in it that turned out to be false. When something here
-  says "why", that is usually where the long answer is.
+**`docs/REFACTOR_PLAN.md`** is a working document, excluded from the built
+site. It records decisions and the measurements behind them.
 ## The daily loop
 
 ```sh
@@ -106,27 +95,24 @@ git push -u origin my-change                 # open a PR against main
 `ruff` runs automatically on commit via pre-commit; run it by hand with
 `ruff check src/ tests/ tools/` and `ruff format src/ tests/ tools/`.
 
-**Run `--without-optional-extras` before pushing.** A development environment
-with `specmod[multitaper]` installed passes tests that CI, which installs only
-`[dev]`, fails. It has happened twice.
+**Run `--without-optional-extras` before pushing.** CI installs only `[dev]`,
+so a test that passes with `specmod[multitaper]` installed can fail there.
 
 ### Branches
 
 - **`main`** is the trunk. Everything lands here, and it is the default branch.
-- **`master`** is frozen: the permanent record of the pre-refactor code, doing
-  the job a `v0.1.1` tag would have done: its tip, `453c77c`, is the commit the
+- **`master`** is frozen at `0.1.1`. Its tip, `453c77c`, is the commit the
   Magna paper cites. Never commit to it.
 - Feature branches are short-lived and merge into `main` via pull request.
 
-Every pull request must target **`sgjholt/SpecMod`**. See §6.7 of the plan for
-why that is worth checking rather than assuming.
+Every pull request must target **`sgjholt/SpecMod`**.
 
 ### Commit messages
 
-[Conventional Commits](https://www.conventionalcommits.org), because
-`release-please` parses them to decide the version and write the changelog —
-see [Development versus release](#development-versus-release). The type
-controls where the commit lands:
+[Conventional Commits](https://www.conventionalcommits.org). `release-please`
+parses them to decide the version and write the changelog
+([Development versus release](#development-versus-release)). The type controls
+where the commit lands:
 
 | Type | Effect on the release |
 |---|---|
@@ -137,13 +123,10 @@ controls where the commit lands:
 | `test:`, `ci:`, `style:`, `chore:` | no bump; hidden |
 | `feat!:`, or a `BREAKING CHANGE:` footer | **minor** bump while below 1.0 |
 
-There is no `commitlint` hook — the convention is followed by hand, and the
-plan's §6.6 records that as a claim it once made falsely.
+There is no `commitlint` hook; the convention is followed by hand.
 
 **No session URLs from AI coding tools** in commit messages or anywhere else
-published. The repository is public and those links are private state; a
-`commit-msg` hook rejects them, which is the reason `pre-commit install`
-appears in the quick start rather than further down.
+published. A `commit-msg` hook rejects them.
 
 ## Tooling reference
 
@@ -161,8 +144,7 @@ appears in the quick start rather than further down.
 
 ### The `tools/` scripts
 
-Each one exists because something was claimed and not enforced. All are
-standard-library-only unless noted.
+All are standard-library-only unless noted.
 
 | Script | Does | Enforced by |
 |---|---|---|
@@ -171,7 +153,8 @@ standard-library-only unless noted.
 | `make_golden.py` | regenerates `tests/golden/*.json` | run by hand, deliberately |
 | `measure_docs.py` | regenerates the measured tables in `docs/` | `tests/test_docs_are_current.py` |
 
-`measure_docs.py` is worth knowing about before editing a table by hand:
+Measured tables in `docs/` are generated by `measure_docs.py`; do not edit them
+by hand:
 
 ```sh
 python tools/measure_docs.py show     # print the tables
@@ -179,11 +162,9 @@ python tools/measure_docs.py write    # refresh the docs in place
 python tools/measure_docs.py check    # fail if any table is stale
 ```
 
-Numbers that came from a measurement live between markers and are generated.
-`tests/test_docs_are_current.py` runs `check`, so a change that moves a
-published number fails the suite instead of leaving the prose quietly wrong.
-The `--field` measurements read `tutorial/data/events/` and are slower;
-refresh those by hand after changing an estimator.
+Measured numbers live between markers. `tests/test_docs_are_current.py` runs
+`check`. The `--field` measurements read `tutorial/data/events/` and are
+slower; refresh them by hand after changing an estimator.
 
 ### Configuration and provenance
 
@@ -195,10 +176,8 @@ specmod config show      # the resolved configuration, with its layers
 specmod config freeze    # write it out, pinned
 ```
 
-Every output records the configuration that produced it, a hash of it, and the
-SpecMod version. That is what makes a locally-overridden run reproducible from
-its own outputs, and it is the mechanism that lets the package stay alpha
-without published results becoming unrepeatable.
+Every output records the configuration that produced it, its hash, and the
+SpecMod version.
 
 ## Testing
 
@@ -210,10 +189,9 @@ pytest -m dataset                          # needs a network download
 pytest tests/test_transforms.py -q         # one module
 ```
 
-Markers are declared in `pyproject.toml` and `--strict-markers` is on, so a
-typo in a marker name is an error rather than a silently-skipped filter.
+Markers are declared in `pyproject.toml`; `--strict-markers` is on.
 
-**The tiers**, as the plan lays them out:
+**The tiers:**
 
 1. **Property tests** (`hypothesis`) encoding the physics — Parseval, scaling,
    units — which hold for any input rather than one recorded case.
@@ -225,25 +203,18 @@ typo in a marker name is an error rather than a silently-skipped filter.
 
 ### Golden references, and the one rule about them
 
-`tests/golden/*.json` records what this code produced at a known-good point.
-It is compared as a **distributional summary** — median, quantile profile,
-length — with a relative tolerance, not as a byte digest: an earlier version
-hashed the raw float64 bytes and failed on every CI runner, because a
-different numpy or BLAS build produces last-bit differences on identical
-input. A reference that only holds on the machine that generated it is not a
-reference.
+`tests/golden/*.json` records what this code produced at a known-good point,
+compared as a **distributional summary** (median, quantile profile, length)
+with a relative tolerance, since numpy and BLAS builds differ in the last bit.
 
-**Do not regenerate it to make a test pass.** If a change moves a number, that
-is the finding: say which number, by how much, and why. Then regenerate
-deliberately:
+**Do not regenerate it to make a test pass.** If a change moves a number, say
+which number, by how much, and why, then regenerate:
 
 ```sh
 python tools/make_golden.py    # and commit the result, with the reason
 ```
 
-Tolerances carry comments explaining what was measured to choose them. The
-`cwt` entry is the worked example — it records a per-runner residual that is
-bounded rather than explained, and says so in as many words.
+Each tolerance carries a comment saying what was measured to choose it.
 
 ## What CI runs
 
@@ -262,40 +233,21 @@ pull request except `release.yml`, which fires only on a push to `main`.
 | `docs` | `docs.yml` | builds the site as a check; publishing is Read the Docs' job |
 | `release` | `release.yml` | the release PR, and publishing — see below |
 
-Two of those are worth understanding before you read a failure from them:
+**`floors`** installs `--resolution lowest-direct`, the oldest dependency set
+the project declares. If you raise or add a dependency, this job checks the
+floor.
 
-**`floors`** installs `--resolution lowest-direct`, exercising the oldest
-dependency set the project claims to support. It caught two floors that could
-never have worked: `lmfit>=1.2` with `numpy>=2.0` (lmfit below 1.3 calls
-`np.asfarray`, removed in NumPy 2), and `scipy>=1.13` silently breaking the
-quadratic multitaper. If you raise or add a dependency, this is the job that
-tells you whether the floor you wrote is real.
+**`ci`** depends on every job in `test.yml` and is the required check, with
+`docs` and `build`. It runs `if: always()`, since GitHub treats a skipped
+required check as satisfied, and counts `skipped` as a failure.
 
-**`ci` exists so branch protection has one name to require.** Required status
-checks match *job* names, and a matrix job reports one check per cell —
-`test (ubuntu-latest, 3.11)` and five more — so requiring "the test workflow"
-means listing ten names that change whenever the matrix does. `ci` depends on
-all of them and is required in their place, alongside `docs` and `build`.
-
-Two details in it are not decoration. It runs `if: always()`, because a job
-whose dependency failed is *skipped*, and **GitHub treats a skipped required
-check as satisfied** — so without that line branch protection would go green
-over a red build. And it counts `skipped` as a failure, because nothing in this
-workflow is conditionally skipped, so a skip means something upstream broke.
-
-Job names are also why `docs.yml`'s job is called `docs` rather than `build`:
-it collided with `build.yml`'s job, leaving two unrelated checks sharing one
-name and nothing named `docs` at all.
-
-**`docs`** deliberately does **not** use `-W`. Intersphinx resolves seven
-inventories over the network and warns whenever one is briefly unreachable;
-turning a third party's downtime into a red build is flakiness, not a check.
+**`docs`** does **not** use `-W`: intersphinx warns when one of its seven
+inventories is briefly unreachable.
 
 ## Development versus release
 
-The thing to hold onto: **merging to `main` releases nothing.** `main` is
-continuously integrated and continuously *documented*, but it is not
-continuously published. Three separate clocks:
+**Merging to `main` releases nothing.** `main` is continuously integrated and
+documented, not published. Three separate clocks:
 
 | | What moves it | What it produces | Who decides |
 |---|---|---|---|
@@ -308,18 +260,12 @@ continuously published. Three separate clocks:
 No version string is committed anywhere. `hatch-vcs` derives it from
 `git describe`, so **the tag is the version**:
 
-- On `main` between releases you get `<last-tag>.postN.devN` — a version that
-  claims nothing.
+- On `main` between releases you get `<last-tag>.postN.devN`.
 - On a `v*` tag you get exactly that tag without its `v`.
 
 `pyproject.toml` constrains which tags count, with both a `--match v[0-9]*` on
-the describe command and a `tag_regex` on the parse. Both are needed: a
-`data-v1` tag was measured to take the package version from
-`0.1.0.post1.dev173` to `1`, because setuptools-scm's default pattern strips
-the `data-` prefix and reads what is left.
-
-That is why the two release channels use different tag prefixes, and why
-`tests/test_versioning.py` pins the parse.
+the describe command and a `tag_regex` on the parse, so a `data-v*` tag never
+sets the package version. `tests/test_versioning.py` pins the parse.
 
 ### What a release actually does
 
@@ -329,13 +275,10 @@ Merging it creates the tag and the GitHub Release; a gated job then builds from
 the tag, checks the built version against it, and uploads to PyPI via Trusted
 Publishing; Zenodo mints a DOI from the release webhook.
 
-Nothing publishes until that merge. The gate exists because **a DOI cannot be
-retracted** — fully automatic tagging plus Zenodo means a typo fix can mint a
-citable version of the software.
+Nothing publishes until that merge. **A DOI cannot be retracted.**
 
-The step-by-step, including the six repository settings that have to be turned
-on once and cannot be expressed in a commit, is in
-[Releasing the software](releasing.md).
+The step-by-step, including the six repository settings that are turned on
+once, is in [Releasing the software](releasing.md).
 
 ### What this means day to day
 
@@ -343,9 +286,8 @@ on once and cannot be expressed in a commit, is in
   choosing a version when you merge.
 - **Write the commit message for the changelog**, because that is where it ends
   up verbatim.
-- **Breaking changes are allowed** and land in minor bumps while the project is
-  `0.x`. There is no deprecation cycle, by design — see the
-  [roadmap](roadmap.md) for what 1.0 will change about that.
+- **Breaking changes land in minor bumps** while the project is `0.x`, with no
+  deprecation cycle. See the [roadmap](roadmap.md) for 1.0.
 - **Datasets are versioned by registry name**, not by the package version:
   `magna_2020_v1` and `magna_2020_v2` are separate entries, so a published
   result pinned to v1 keeps fetching v1 forever. Nothing revises an entry in
@@ -358,29 +300,22 @@ carries a compatibility promise: one minor release of `DeprecationWarning`
 before anything on it is removed or changes signature, even while the package
 is `0.x`. Everything else may move in any release.
 
-It exists for downstream packages. SpecMod's internals are still being
-refactored; a package that imports `specmod.core` or `specmod.fitting` directly
-takes on that churn, and one that imports `specmod.api` does not.
+A downstream package should import `specmod.api` rather than `specmod.core` or
+`specmod.fitting`.
 
-Five properties hold across the surface, and they are enforced by
-`tests/test_api_surface.py` rather than promised in prose: **path-free**
-(nothing on it opens a file — a consumer that stores its data on S3 has to be
-able to hand in arrays), **deterministic**, **non-mutating**, **quiet** (no
-`print`), and **typed errors** rooted at `SpecModError`, distinguishing a
-caller's bad input from a missing optional backend from an internal bug.
+Five properties hold across the surface, enforced by
+`tests/test_api_surface.py`: **path-free** (nothing on it opens a file),
+**deterministic**, **non-mutating**, **quiet** (no `print`), and **typed
+errors** rooted at `SpecModError`, distinguishing bad input, a missing
+optional backend, and an internal bug.
 
 Adding an export is a compatibility obligation, and the procedure is in
 [`CONTRIBUTING.md`](https://github.com/sgjholt/SpecMod/blob/main/CONTRIBUTING.md).
 
-The audit that established what could go on it — path coupling, hidden state,
-determinism, and what one multitaper estimate actually costs — is in
-[Audit: what `specmod.api` found in core](notes/api-audit.md). Two of its
-findings were defects in core rather than in the surface, both since fixed and
-both now guarded package-wide by `tests/test_ambient_state.py`: **no module
-reads configuration at import time**, and **no module prints**. Those two
-properties are worth knowing before adding code — a config read at module
-level freezes the working directory the process started in, and a `print` is
-invisible to a caller capturing logs.
+[Audit: what `specmod.api` found in core](notes/api-audit.md) covers path
+coupling, hidden state, determinism and cost. Package-wide,
+`tests/test_ambient_state.py` enforces that **no module reads configuration at
+import time** and **no module prints**.
 
 ```{toctree}
 :hidden:
@@ -390,42 +325,18 @@ notes/api-audit
 
 ## Working with agents
 
-Claude Code, Codex and similar tools are used on this repository. The durable
-rules live in [`AGENTS.md`](https://github.com/sgjholt/SpecMod/blob/main/AGENTS.md)
-at the repository root, with `CLAUDE.md` pointing at it so there is one copy;
-agents read those automatically. What follows is the context for a human
-supervising one.
+The rules for coding agents are in
+[`AGENTS.md`](https://github.com/sgjholt/SpecMod/blob/main/AGENTS.md) at the
+repository root; `CLAUDE.md` points at it. For a human supervising one:
 
-**The failure modes are environmental, not intellectual.** Every one of these
-has happened here:
+- **A fresh container has no git hooks.** Run `pre-commit install` in the
+  session, or the `commit-msg` check that rejects session links is absent.
+- **An agent's token may not be able to push `.github/workflows/`.** The push
+  is then rejected, naming `workflows`; grant the permission.
+- **A development container often lacks the optional extras.** Run
+  `--without-optional-extras`.
+- **A harness may append its own commit trailers.** The repository's rules
+  take precedence.
 
-- **A fresh container has no git hooks.** `pre-commit install` has to be run in
-  the session, or the `commit-msg` check that rejects session links is simply
-  not there. Three commits went out with session trailers before this was
-  noticed; the config now installs both hook types from one command, and the
-  first thing `AGENTS.md` says is to run it.
-- **An agent's token may not be able to push `.github/workflows/`.** The
-  permission is granted here now, and the `ci/` mirror that used to work around
-  it is gone — keeping two copies of every workflow in step cost more than the
-  problem it solved. If the permission is ever withdrawn the push is rejected
-  loudly, naming `workflows`; the answer is to ask for it back, not to rebuild
-  the mirror.
-- **A development container often lacks the optional extras**, so an agent's
-  green run can be greener than CI's. `--without-optional-extras` is the check.
-- **A harness may append its own commit trailers.** The repository's rules take
-  precedence over a tool's defaults, and this one is a publishing rule rather
-  than a style preference.
-
-**What to ask for in review.** The habit this repository is built around is
-saying what was checked and what was not. An agent that reports "fixed" should
-be able to show the command and its output; one that widens a tolerance or
-regenerates a golden file to reach green has moved the goalposts rather than
-found the problem. §6.6 of the plan is an audit of exactly that failure — three
-claims stated as fact with no mechanism behind them — and it is worth reading
-once before delegating anything that touches a check.
-
-**What agents are good at here.** The mechanical, checkable work: splitting
-modules while keeping public names, writing the test that pins a behaviour
-before changing it, running the same verification five ways, and the tedious
-correctness of the docs — which is the same skill as the tests, since numbers
-in prose go stale silently.
+**In review**, ask for the command and its output behind any "fixed". Widening
+a tolerance or regenerating a golden file to reach green is not a fix.

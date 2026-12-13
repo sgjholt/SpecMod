@@ -37,15 +37,8 @@ __all__ = [
 def __getattr__(name: str) -> object:
     """Keep ``PLOT_COLUMNS`` importable, resolved at each access.
 
-    It was a module-level constant evaluated at import time, which froze the
-    configuration of whatever directory the process started in. Reading it now
-    resolves configuration per access, so the value is at least correct — but
-    a name that looks like a constant and performs a lookup is a poor bargain
-    either way, hence the warning and :func:`plot_columns`.
-
-    Deliberately *not* ``from .base import ...``: a from-import would run this
-    once at import time and rebind the result, which is the frozen behaviour
-    this replaced, reintroduced one level up.
+    Deprecated; use :func:`plot_columns`. Not ``from .base import ...``, which
+    would resolve it once at import.
     """
     if name == "PLOT_COLUMNS":
         warnings.warn(

@@ -129,11 +129,8 @@ class WeightModel(Protocol):
 class InverseDistance:
     """Weight by ``1 / distance``, the published choice.
 
-    The nearer station has less path between the source and the sensor, so
-    less of its high-frequency falloff can be attenuation and its corner is the
-    better constrained of the two. That is the argument for it; it is a
-    modelling choice rather than a derivation, which is why this is a registry
-    and not a hardcoded expression.
+    The nearer station has less path between source and sensor, so less of its
+    high-frequency falloff can be attenuation. A modelling choice.
 
     **Which distance is itself a choice**, and at short range not a small one:
     see :mod:`specmod.distance`. ``measure=None`` takes the project-wide
@@ -159,9 +156,7 @@ class InverseDistance:
 class Uniform:
     """Every contributing station counts the same.
 
-    The honest default when the geometry is unknown, and the right one when
-    the stations are at comparable distances — where inverse-distance weighting
-    adds variance without adding information.
+    For unknown geometry, or stations at comparable distances.
     """
 
     name: str = "uniform"
@@ -239,9 +234,7 @@ class ChannelSelection:
     """Which channels contribute to the event value.
 
     Defaults come from ``[fitting]``; pass one of these to override per call.
-    The point of it being a value rather than four arguments is that a
-    selection can be written down, compared and stored — a run that dropped
-    three stations should be able to say so afterwards.
+    A selection can be stored and compared.
     """
 
     include: tuple[str, ...] = ()
@@ -262,14 +255,10 @@ class ChannelSelection:
     #: selection therefore compares two different ensembles: 12.081 Hz from 28
     #: channels against 5.376 Hz from 22, a 125% difference that says almost
     #: nothing about the minimisers. Holding the ensemble fixed with
-    #: ``require_pass=False`` gives 12.081 against 12.029 — 0.4%, which is the
-    #: honest comparison and the number quoted in the module docstring.
+    #: ``require_pass=False`` gives 12.081 against 12.029, 0.4%.
     #:
-    #: Left ``True`` because the flag is doing the right thing when it fires:
-    #: a pinned parameter reports its bound rather than a measurement, and
-    #: averaging that in averages in a constant. But a study comparing
-    #: minimisers, or reporting a corner frequency alongside one fitted
-    #: another way, has to set this ``False`` or account for it.
+    #: A pinned parameter reports its bound, not a measurement. A study
+    #: comparing minimisers sets this ``False``.
     require_pass: bool = True
 
     @classmethod
@@ -353,13 +342,11 @@ def _match(id: str, patterns: Iterable[str]) -> tuple[str, str] | None:
 class StagedFit:
     """The result of :func:`fit_event`: both stages and how they were joined."""
 
-    #: Every station fitted independently. Kept because the spread across it is
-    #: the evidence for how well constrained the event value is, and discarding
-    #: it would leave only a number with no error on it.
+    #: Every station fitted independently. Its spread shows how well
+    #: constrained the event value is.
     stage1: FitSpectra
     #: Every station refitted with the event parameter held fixed. ``None`` when
-    #: no station survived selection, in which case there is nothing to fix it
-    #: to and the honest result is stage one alone.
+    #: no station survived selection.
     stage2: FitSpectra | None
     #: The aggregated value and what produced it.
     parameter: str

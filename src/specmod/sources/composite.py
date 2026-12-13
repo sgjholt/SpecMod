@@ -26,10 +26,7 @@ class SpectralModel:
         \\log_{10} A(f) = \\log_{10} S(f) + \\log_{10} D(f) + \\log_{10} G(f)
 
     Immutable and self-describing: it knows its own parameter names, so a
-    fitter does not have to be told them separately and cannot be told them
-    wrongly. That is what the legacy could not do — ``FitSpectra.set_model``
-    took a bare function, and the parameter names came from introspecting its
-    signature, so the model and its parameters could disagree.
+    fitter does not have to be told them separately.
     """
 
     source: SourceModel

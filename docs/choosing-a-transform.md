@@ -1,17 +1,13 @@
 # Choosing a transform, and what it does to your data
 
-Every spectral estimator is a *transform of your record*, not a neutral window
-onto it. Each one trades something. This page states what each trade is, with
-measured numbers, so the choice is made deliberately rather than inherited from
-a default.
-
-The short version:
+What each spectral estimator does to a record, with measured numbers, and
+which to use.
 
 | If you care most about | Use |
 |---|---|
 | The long-period level `Omega`, and your arrival may sit near a window edge | `FFTEstimator` + a smoother |
 | A stable spectrum with low variance, arrival near window centre | `MultitaperEstimator` |
-| Reproducing pre-refactor or published SpecMod results | `PrietoMultitaperEstimator` — same lineage as `mtspec` |
+| Reproducing `mtspec`-era or published SpecMod results | `PrietoMultitaperEstimator` — same lineage as `mtspec` |
 | Confidence intervals, or testing for instrumental tones | `PrietoMultitaperEstimator` |
 | A stationary record — noise windows, ambient measurements | `MultitaperEstimator` or `WelchEstimator` |
 | Resolving a peak, tone or resonance without smoothing it down | `QuadraticMultitaperEstimator` |
@@ -19,16 +15,13 @@ The short version:
 
 ---
 
-## The thing that governs all of it: stationarity
+## Stationarity
 
-Multitaper, Welch and the windowed FFT all assume the record's statistics do
-not change across the window. **A seismic arrival breaks that assumption
-completely.** The energy arrives, then decays; it occupies part of the window,
-not all of it.
-
-That matters because the tapers do not weight the window evenly. DPSS taper 0 —
-the one the estimator leans on hardest — is a bell centred mid-window. Where
-your arrival sits relative to that bell changes the answer.
+Multitaper, Welch and the windowed FFT assume the record's statistics do not
+change across the window. A seismic arrival does not satisfy this: its energy
+occupies part of the window. The tapers do not weight the window evenly (DPSS
+taper 0 is a bell centred mid-window), so where the arrival sits changes the
+estimate.
 
 ### Measured
 
@@ -48,37 +41,25 @@ is correct:
 | stationary noise | 1.01 | 1.01 | 0.99 |
 <!-- /measured -->
 
-One effect, and it is **the taper envelope**: a modest arch, roughly ±15% over
-the central band and falling off hard at the extreme edges, tracking the summed
-taper shape. It is unavoidable for any tapered method, it is the same under
-either weighting, and — because `mtspec` used the same DPSS tapers — it is
-present in pre-refactor results rather than introduced here. The FFT column is
-the contrast: a 5% Tukey window is nearly flat across the record, so it barely
-cares where the burst sits.
+The effect is **the taper envelope**: an arch of roughly ±15% over the central
+band, falling off hard at the extreme edges. It is the same under either
+weighting, and is present in `mtspec` results, which used the same DPSS
+tapers. A 5% Tukey window is nearly flat across the record, so the FFT barely
+depends on position.
 
-Both weightings track the envelope because the residual *is* the envelope.
-With `normalize_to_variance=True` putting them on the same absolute scale, the
-estimate here agrees with Prieto's `multitaper` to within **0.3%** across the
-band, under either weighting, for stationary noise and for bursts at 10%, 50%
-and 90%.
+With `normalize_to_variance=True`, the estimate agrees with Prieto's
+`multitaper` to within **0.3%** across the band, under either weighting, for
+stationary noise and for bursts at 10%, 50% and 90%.
 
-> **Gotcha if you implement Thomson weighting yourself.** Eq. 5.1b regularises
-> each weight with `(1 − λₖ)·σ²`, and `σ²` has to be in the units of the
-> spectrum being weighted. Pass a record's *time-domain* variance against
-> PSD-scaled eigenspectra and you overstate it by `1/dt` — 100× at 100 sps. The
-> regularisation then swamps the signal term, every weight collapses toward
-> zero, and it is worst exactly where the tapers see least of the signal. The
-> result looks like a plausible spectrum at a fraction of the true amplitude.
->
-> Stationary noise is *insensitive* to this, so a Parseval check on white noise
-> will not catch it. Test with an off-centre transient.
+> **Implementing Thomson weighting.** Eq. 5.1b regularises each weight with
+> `(1 − λₖ)·σ²`, and `σ²` must be in the units of the spectrum being weighted,
+> not the record's time-domain variance. A Parseval check on white noise does
+> not detect the error; test with an off-centre transient.
 
-### Why adaptive weighting is the default
+### Adaptive weighting is the default
 
-Leakage suppression is the reason to reach for multitaper at all, and flat
-weighting does not provide it. A 2 Hz line 10⁶ times stronger than the
-background — a mild version of what a real seismic spectrum does across its
-band — with the recovered noise floor measured between 20 and 49 Hz:
+Flat weighting does not suppress leakage. A 2 Hz line 10⁶ times stronger than
+the background, with the recovered noise floor measured between 20 and 49 Hz:
 
 <!-- measured: leakage_table -->
 | Weighting | recovered floor / true |
@@ -87,22 +68,15 @@ band — with the recovered noise floor measured between 20 and 49 Hz:
 | adaptive | 1.1x |
 <!-- /measured -->
 
-`t*` and `f_c` are both read off the high-frequency decay, so a floor nearly
-three orders of magnitude too high is not a cosmetic problem — it flattens the
-tail and biases both parameters.
+A raised floor flattens the high-frequency tail, which biases `t*` and `f_c`.
 
-The cost is resolution. Adaptive weighting downweights the higher-order tapers
-wherever leakage would dominate, so it spends fewer effective degrees of
-freedom and returns a noisier estimate in bands where the signal is strong.
-Turn it off for a well-conditioned record with little dynamic range, where the
-extra averaging buys more than the leakage rejection does.
+Adaptive weighting downweights the higher-order tapers where leakage would
+dominate, so it has fewer effective degrees of freedom and a noisier estimate
+where the signal is strong. Turn it off for a record with little dynamic range.
 
-### It is the *linear* component of phase — that is, position
+### The dependence is on position
 
-Worth separating carefully, because the candidates have different fixes. Hold
-`|X(f)|` fixed and change only the phase, three ways. The second column
-confirms the magnitude spectrum really is untouched — the changes are at
-machine precision — and the third tracks where the energy ends up:
+Holding `|X(f)|` fixed and changing only the phase:
 
 <!-- measured: phase_table -->
 | Change | max change in `\|X\|` | Envelope centroid | Estimate |
@@ -113,34 +87,16 @@ machine precision — and the third tracks where the energy ends up:
 | Random phase | < 1e-12 | 52.0% | 1.007 |
 <!-- /measured -->
 
-The constant rotation is decisive: it changes every sample of the record, yet
-the centroid does not move and the estimate does not budge. Phase *in general*
-does not matter. What matters is the **linear** component — the group delay —
-which is exactly where the envelope sits. Envelope symmetry is irrelevant
-too: a symmetric, zero-phase envelope is biased identically at 10% and 90%.
+Only the **linear** component of phase, the group delay, matters: it sets
+where the envelope sits. A constant rotation changes every sample and leaves
+the estimate unchanged. A symmetric envelope is biased identically at 10% and
+90%.
 
-**Why, in two equivalent ways.**
-
-*Frequency domain.* Tapering is convolution, `Y(f) = V(f) * X(f)`. A DPSS taper
-is symmetric about the window centre, so `V` adds no phase of its own. But a
-signal at offset `τ` carries `X(f)·e^{-2πifτ}`, and convolving that with `V`'s
-kernel sums a term whose phase rotates *across the kernel width*. The further
-`τ` is from centre, the steeper the rotation and the more destructive
-interference — so `|Y|` reads low.
-
-*Time domain.* `Y_k(f) = Σ xₙ vₖ[n] e^{-2πifn·dt}`: the taper weights by
-absolute position, so a signal where `vₖ` is small contributes little.
-
-The same mechanism from either side. The frequency-domain view explains why
-centring works — it sets `τ ≈ 0`, leaving no phase ramp to cancel.
-
-And it pins down the asymmetry behind all of this: the **true** spectrum is
-shift-invariant, but the **estimate** is not, because tapering does not commute
-with shifting —
-
-> `v(t)·x(t−τ)  ≠  [v·x](t−τ)`
-
-Which means centring fixes it, and fixes it completely:
+The taper weights by absolute position, `Y_k(f) = Σ xₙ vₖ[n] e^{-2πifn·dt}`, so
+a signal where `vₖ` is small contributes little. The true spectrum is
+shift-invariant; the estimate is not, because tapering does not commute with
+shifting: `v(t)·x(t−τ) ≠ [v·x](t−τ)`. Centring the energy removes the
+dependence:
 
 <!-- measured: centring_table -->
 | Burst start | `center=False` | `center=True` |
@@ -153,24 +109,17 @@ Which means centring fixes it, and fixes it completely:
 | 78% | 1.060 | 1.166 |
 <!-- /measured -->
 
-Identical to three decimals at every position. `MultitaperEstimator(center=True)`
-circularly shifts the record so its energy centroid sits mid-window. This is
-legitimate rather than a fudge: `|FFT|` is invariant under a circular shift, so
-the quantity being estimated does not change — only its alignment with the
-tapers.
+`MultitaperEstimator(center=True)` circularly shifts the record so its energy
+centroid sits mid-window. `|FFT|` is invariant under a circular shift.
 
-**What remains is the taper concentration itself**: a compact centred transient
-still reads about 1.16× high under flat weighting. That is a *consistent*
-multiplicative bias rather than a position-dependent one, and the distinction
-matters — a consistent factor cancels in any ratio (signal-to-noise, spectral
-ratios, relative amplitudes between stations) and can be calibrated. A
-position-dependent one cannot.
+A compact centred transient still reads about 1.16× high under flat weighting.
+That bias is the same at every position, so it cancels in ratios
+(signal-to-noise, spectral ratios, amplitudes between stations).
 
-Off by default because a circular shift wraps. It refuses, rather than
-silently splicing a discontinuity into the arrival, when the window edges are
-not quiet — controlled by `center_edge_tolerance`. A cut S-window whose coda is
-still running at the end cannot be safely rolled; taper first, widen the
-window, or use `FFTEstimator`.
+Off by default, because a circular shift wraps. It raises when the window
+edges are not quiet, controlled by `center_edge_tolerance`. For an S-window
+whose coda runs to the end, taper first, widen the window, or use
+`FFTEstimator`.
 
 ---
 
@@ -195,14 +144,11 @@ Position of the 50%-energy point through the refined window:
 | < 6 km | 3% – 36% |
 | > 10 km | 32% – 72% |
 
-The cause is the window *definition*, not the physics. The window opens at a
-fixed fraction of Pg–Sg. At short distance Pg–Sg is ~1 s, so the window opens
-essentially on the S arrival and the coda fills the remainder — the energy is
-front-loaded. At larger distance the window opens well before S, so the arrival
-lands nearer the middle.
-
-**Practical consequence: near-source stations are the ones at risk.** Full
-per-trace table in [`notes/window-position.md`](notes/window-position.md).
+The window opens at a fixed fraction of Pg–Sg. At short distance Pg–Sg is
+~1 s, so the window opens on the S arrival and the energy is front-loaded; at
+larger distance the arrival lands nearer the middle. Near-source stations are
+the ones affected. Per-trace table:
+[`notes/window-position.md`](notes/window-position.md).
 
 ---
 
@@ -217,12 +163,9 @@ sscal = xvar / sscal
 spec  = sscal * spec
 ```
 
-That divides the position dependence out — which is why Prieto's package
-recovers energy at exactly 1.000 at every position, under all three of its
-weighting schemes.
-
-SpecMod offers this as `MultitaperEstimator(normalize_to_variance=True)`.
-**Two things to understand before turning it on.**
+This removes the position dependence of total energy: Prieto's package
+recovers 1.000 at every position under all three of its weighting schemes.
+SpecMod offers it as `MultitaperEstimator(normalize_to_variance=True)`.
 
 ### It fixes energy, not shape
 
@@ -244,43 +187,24 @@ mid-window value:
 | ours, adaptive, `center=True` | 0% |
 <!-- /measured -->
 
-Renormalisation helps — 15% to 10% — but does not reach what a lightly-tapered
-FFT gives, and the residual sits at the extreme edges. Centring is the only
-thing here that removes it outright.
-
-For a near-source station a 10% plateau error is about 0.04 in `log10(Omega)`,
-or **0.03 magnitude units**. Against the 0.13 m.u. scatter quoted for spectral
-`Mw` that is small, but it is systematic rather than random, so it does not
-average away across stations at similar distance.
-
-> Every figure in this table is regenerated by `tools/measure_docs.py`, and
-> `tests/test_docs_are_current.py` fails if the page and the code disagree.
+Renormalisation reduces the spread from 15% to 10%; centring removes it. A
+10% plateau error is about 0.04 in `log10(Omega)`, **0.03 magnitude units**,
+and is systematic: it does not average away across stations at similar
+distance.
 
 ### It costs you a diagnostic
 
-SpecMod's estimators are held to a contract: `Spectrum.energy()` must recover
-`sum(x**2) * dt`. That is a real, falsifiable check that the normalisation is
-sound, and it is what lets one test suite cover every backend.
+`Spectrum.energy()` normally recovers `sum(x**2) * dt`. With
+`normalize_to_variance=True` it does so by construction, so it no longer shows
+a mis-cut window or a mis-removed response. Off by default.
 
-With `normalize_to_variance=True` that check passes *by construction*, for any
-estimator, however wrong the shape is. That matters to you and not just to the
-test suite: `energy()` on your own record stops being a measurement you can
-act on. If a window is mis-cut or a response is mis-removed, an unnormalised
-spectrum shows it and a normalised one does not.
-
-Hence: off by default, on deliberately.
-
-Note what it is *not*. It is a single scalar multiply — the ratio between the
-normalised and unnormalised spectra is constant across frequency to machine
-precision. So it cannot change any ratio *within* a spectrum, which is exactly
-why it cannot fix the plateau above: `Omega` moves with the rest of the
-spectrum or not at all.
+It is a single scalar multiply, constant across frequency, so it changes no
+ratio within a spectrum.
 
 ### When to turn it on
 
-**Reproducing pre-refactor or published SpecMod results.** `mtspec` did this,
-so pre-refactor results already carry the convention. `studies/magna_2020_paper.toml`
-pins it explicitly for that reason.
+To reproduce `mtspec`-era or published SpecMod results.
+`studies/magna_2020_paper.toml` sets it.
 
 ---
 
@@ -304,17 +228,14 @@ real for heavier tapers.
 
 ### `MultitaperEstimator`
 
-Averages `K` DPSS-tapered estimates. Large variance reduction — the reason the
-published workflow uses it. Costs frequency resolution (`2*NW/T`) and carries the
-position dependence above.
+Averages `K` DPSS-tapered estimates: large variance reduction, at a cost in
+frequency resolution (`2*NW/T`), with the position dependence above.
 
-`n_tapers` must not exceed `2*NW - 1`; beyond that the tapers are poorly
-concentrated and add leakage rather than reducing variance. Exceeding it raises
-rather than silently degrading.
+`n_tapers` must not exceed `2*NW - 1`, beyond which the tapers are poorly
+concentrated; exceeding it raises.
 
-**It is cross-validated against Prieto's package.** Both are put on the same
-absolute scale with `normalize_to_variance=True`, then compared bin by bin over
-0.5–45 Hz. Median ratio, ours over theirs:
+Against Prieto's package, both with `normalize_to_variance=True`, compared bin
+by bin over 0.5–45 Hz. Median ratio, ours over theirs:
 
 <!-- measured: prieto_agreement -->
 | Record | adaptive | flat |
@@ -325,32 +246,25 @@ absolute scale with `normalize_to_variance=True`, then compared bin by bin over
 | burst at 90% | 0.9999 | 0.9999 |
 <!-- /measured -->
 
-Worst-case deviation anywhere in the band is 0.3%. Two independent
-implementations of Thomson's method agreeing to that level is the strongest
-evidence available that the native estimator is right — and it is what
-distinguishes the current adaptive weighting from the version it replaced,
-which disagreed by a factor of five.
+Worst-case deviation anywhere in the band is 0.3%.
 
 ### `PrietoMultitaperEstimator`
 
 Prieto's `multitaper` package, the direct successor to the Fortran library
 `mtspec` wrapped. Optional: `pip install specmod[multitaper]`.
 
-Worth having for three things the native estimator does not offer:
+It offers three things the native estimator does not:
 
-- **The closest available proxy for pre-refactor behaviour.** Same author, same
-  lineage, so "did the old code do this?" is a pip install rather than a Docker
-  build.
+- **The closest proxy for `mtspec` behaviour**, from the same author.
 - **Jackknife confidence intervals** — `confidence_interval()` returns the two
   bounds as spectra. Log-symmetric about the estimate, roughly 2.5x either way
   at `nw=3, kspec=5`.
 - **Thomson's F-test for periodic components** — `f_test()`. Finds instrumental
   or cultural tones that would otherwise be read as source structure.
 
-Prieto (2022) additionally describes a **quadratic** multitaper (`qiinv`) with
-better peak resolution than adaptive weighting — the estimate most relevant to
-measuring a corner frequency. It raises for every weighting under current numpy
-and is therefore not exposed. Verified working surface:
+Its **quadratic** multitaper (`qiinv`) raises for every weighting under
+current numpy and is not exposed here; `QuadraticMultitaperEstimator` below
+provides it. Working surface:
 
 | Method | adaptive | constant | eigenvalue |
 |---|---|---|---|
@@ -359,22 +273,19 @@ and is therefore not exposed. Verified working surface:
 | jackknife | works | **fails** | works |
 | quadratic | **fails** | **fails** | **fails** |
 
-Two further things to know. Its variance normalisation is **baked in and cannot
-be disabled**, so `Spectrum.energy()` on its output is right by construction rather
-than as a check. And `confidence_interval()` raises for
-`weighting="constant"`: an upstream shape bug in `multitaper.utils.jackspec`
-leaves the degrees-of-freedom array two-dimensional, so the interval broadcasts
-to `(nfft, nfft)`. `adaptive` and `eigenvalue` are unaffected.
+Its variance normalisation **cannot be disabled**, so `Spectrum.energy()` on its
+output is right by construction. `confidence_interval()` raises for
+`weighting="constant"` because of an upstream shape bug in
+`multitaper.utils.jackspec`; `adaptive` and `eigenvalue` are unaffected.
 
 ### `QuadraticMultitaperEstimator`
 
 Multitaper with the curvature bias removed, after Prieto *et al.* (2007).
 
-Averaging `K` tapers smooths the spectrum across the inner band `[-W, W]`.
-Where the true spectrum is curved that smoothing does not average out — it
-pulls peaks down and fills troughs in, in proportion to the second derivative.
-The quadratic inverse method estimates that second derivative and subtracts the
-bias it causes.
+Averaging `K` tapers smooths the spectrum across the inner band `[-W, W]`,
+which pulls peaks down and fills troughs in proportion to the second
+derivative. The quadratic inverse method estimates the second derivative and
+subtracts that bias.
 
 <!-- measured: quadratic_table -->
 | Measurement | multitaper | quadratic |
@@ -386,13 +297,9 @@ bias it causes.
 | Brune corner, fitted f_c (true 4.0 Hz) | 3.91 | 4.09 |
 <!-- /measured -->
 
-The first row is the clearest statement of what it does: a pure sine has a
-known Fourier amplitude, `A·T/2`, and the ordinary estimate recovers 87% of it
-while this recovers 102%. The white-noise row is the control — no curvature, so
-nothing should change, and nothing does. Without that row the first two would
-be equally consistent with an estimator that simply sharpens everything.
+A pure sine's Fourier amplitude is `A·T/2`; the ordinary estimate recovers 87%
+of it and this 102%. White noise, with no curvature, is unchanged.
 
-On a corner it is a small improvement over the ordinary estimate and no more.
 Over 40 realisations of a true 4 Hz Brune corner:
 
 | Estimator | median `f_c` | bias | IQR |
@@ -401,47 +308,29 @@ Over 40 realisations of a true 4 Hz Brune corner:
 | multitaper | 3.913 | −0.087 | 0.133 |
 | quadratic | 4.077 | +0.077 | 0.139 |
 
-The two multitaper variants carry opposite-signed bias of similar size and the
-same scatter, so once both are counted they are indistinguishable. **A
-lightly-tapered FFT recovers a corner frequency better than either**, and about
-100× faster. Reach for the quadratic estimator when the feature of interest is
-a peak or a line — an instrumental tone, a site resonance, a spectral hole —
-not to squeeze a corner.
+The two multitaper variants have opposite-signed bias of similar size and the
+same scatter. **A lightly-tapered FFT recovers a corner frequency better than
+either**, and about 100× faster. Use the quadratic estimator for a peak or a
+line: an instrumental tone, a site resonance, a spectral hole.
 
-> **Gotcha if you call `qiinv` directly**, including through Prieto's package.
-> It builds cross-spectra from `wt·yk` and never divides by `Σw²`, so its
-> diagonal averages to `(1/K)·Σw²|y|²` where the adaptive estimate is
-> `Σw²|y|²/Σw²`. Hand it raw Thomson weights and the result is scaled down by
-> `Σw²/K` wherever the weights bite — on a Brune spectrum that is 0.80 at
-> 10–25 Hz and 0.57 at 25–49 Hz.
->
-> The symptom is a smooth deficit confined to the falling tail, which reads
-> convincingly as a curvature artefact. The tell is that it disappears with
-> flat weighting: a real property of the correction cannot depend on how the
-> eigencoefficients were weighted going in. SpecMod renormalises so `Σw² = K`
-> before the fit. Upstream does not, and leans on its global variance rescaling
-> to mask it — which cannot work, because the deficit varies with frequency and
-> that is a single scalar.
+> **Calling `qiinv` directly**, including through Prieto's package: it never
+> divides by `Σw²`, so raw Thomson weights scale the result down by `Σw²/K`
+> where the weights bite (0.80 at 10–25 Hz and 0.57 at 25–49 Hz on a Brune
+> spectrum). SpecMod renormalises so `Σw² = K` before the fit.
 
-It costs a least-squares solve per frequency bin, so it is roughly two orders
-of magnitude slower than the ordinary estimator. Not one for a whole catalogue.
+It solves a least-squares problem per frequency bin, roughly two orders of
+magnitude slower than the ordinary estimator.
 
-**It is vendored, not imported.** The numerical core lives in
-`specmod/_vendor/qiinv.py` under Prieto's MIT licence, because upstream's
-`qiinv` raises on every weighting scheme under numpy ≥ 2 — four lines assign
-shape-`(1,)` arrays into scalar slots. The vendored copy carries those fixes,
-replaces a numba-jitted Goertzel recursion with an exact vectorised
-equivalent (dropping numba from the dependency graph), and is cross-validated
-against the patched upstream to 1e-9 in the test suite. It does **not** need
-`specmod[multitaper]` installed.
+The numerical core is vendored in `specmod/_vendor/qiinv.py` under Prieto's MIT
+licence, with fixes for numpy ≥ 2 and a vectorised Goertzel recursion in place
+of numba. It is checked against the patched upstream to 1e-9 and does **not**
+need `specmod[multitaper]`.
 
 ---
 
-## Zero-padding: what it fixes, and what it does not
+## Zero-padding
 
-A common expectation is that padding suppresses ringing. It does not — and the
-two effects it *is* confused with pull in different directions, so they are
-worth separating.
+Padding does not suppress leakage; it reduces scalloping.
 
 <!-- measured: padding_table -->
 | Zero-padding | sidelobes, boxcar | sidelobes, Tukey | worst peak / true |
@@ -451,49 +340,34 @@ worth separating.
 | 8x | 7e-04 | 6e-07 | 0.995 |
 <!-- /measured -->
 
-**Leakage is the taper's job, not padding's.** Read across the first two
-columns: padding leaves the sidelobe floor exactly where it was, while
-switching from a boxcar to a 5% Tukey moves it by three orders of magnitude.
-Leakage comes from truncating the record; padding adds zeros *outside* the
-truncation, so there is nothing for it to undo. It interpolates the frequency
-grid — you see the same sidelobes sampled more finely.
+**Leakage is set by the taper.** Padding leaves the sidelobe floor where it
+was; a 5% Tukey in place of a boxcar lowers it by three orders of magnitude.
 
-**Scalloping is what padding fixes.** The last column places a pure line
-worst-case between two bins: unpadded it reads **36% low**, because the peak
-falls between samples of the spectrum. Two-fold padding recovers most of it,
-eight-fold nearly all.
+**Scalloping is reduced by padding.** A pure line worst-case between two bins
+reads **36% low** unpadded; two-fold padding recovers most of it, eight-fold
+nearly all.
 
-**But that only matters for features narrower than a bin.** On a smooth
-Brune-like spectrum — which is what a source model is fitted to — padding
-changes the recovered level by a factor of 1.0000 at both 2× and 8×. So for
-`Omega`, `f_c` and `t*` there is nothing to gain. It matters when you are
-reading the amplitude of a *line*: an instrumental tone, a site resonance, the
-peaks `QuadraticMultitaperEstimator` exists to measure.
-
-Hence `n_fft` defaults to `None`. Set it when measuring a narrow feature.
-
-Padding is otherwise numerically free here: amplitude normalisation is keyed
-off the record duration, so padding is a pure interpolation and does not move
-any level. (Keyed off `len(freq)`, as the pre-refactor code was, it would have.)
+This matters only for features narrower than a bin. On a smooth Brune-like
+spectrum padding changes the level by a factor of 1.0000 at 2× and 8×, so it
+does not affect `Omega`, `f_c` or `t*`. `n_fft` defaults to `None`; set it to
+measure a narrow feature. Normalisation uses the record duration, so padding
+moves no level.
 
 ### A note on record length
 
-Cut windows are not round numbers. On the 28 PNR S-windows, lengths run
-181–737 samples, **17 of them odd**, and several are prime (677, 479, 271,
-181). Two consequences:
+On the 28 PNR S-windows, lengths run 181–737 samples, **17 of them odd**, and
+several are prime (677, 479, 271, 181).
 
-- Odd lengths have **no Nyquist bin** — the top bin sits half a bin below
-  `fs/2` and is folded like any other. SpecMod handles this from the frequency
-  axis rather than assuming; see `Spectrum._fold_factor`.
-- A prime length makes the FFT slower, 1.77× across those windows. In absolute
-  terms it is 0.2 ms per event, so padding to a fast length is not worth a
-  changed default — but it is worth knowing if you ever process long records.
+- Odd lengths have **no Nyquist bin**: the top bin sits half a bin below
+  `fs/2` and is folded like any other (`Spectrum._fold_factor`).
+- A prime length makes the FFT slower, 1.77× across those windows, 0.2 ms per
+  event.
 
 ### `CWTEstimator`
 
 A continuous wavelet transform on an L2-normalised Morlet, time-averaged to an
 ordinary `Spectrum`. **It is the only estimator here that does not assume
-stationarity**, which is the assumption a seismic arrival breaks.
+stationarity.**
 
 <!-- measured: cwt_table -->
 | Record | FFT | multitaper | CWT |
@@ -503,12 +377,11 @@ stationarity**, which is the assumption a seismic arrival breaks.
 | off-centre burst | 1.032 | 1.118 | 0.998 |
 <!-- /measured -->
 
-The last row is the point: multitaper reads the burst 12% high because the
-taper envelope does not know where the energy sits, while the wavelet transform
-recovers it to 0.2%. The cost is frequency resolution — the CWT smears a line
-over its scale bandwidth, which is why it reads 6% high on the sinusoid.
+Multitaper reads the off-centre burst 12% high; the CWT recovers it to 0.2%.
+The CWT smears a line over its scale bandwidth, so it reads the sinusoid 6%
+high.
 
-It gives you **two outputs from one transform**:
+Two outputs from one transform:
 
 ```python
 scalogram = CWTEstimator().scalogram(trace, dt)   # full time-frequency surface
@@ -516,117 +389,85 @@ spectrum  = scalogram.time_average()              # ordinary Spectrum, fits as u
 qc        = scalogram.qc()                        # the checks below
 ```
 
-`Scalogram.power` is `|W(a,b)|²` in the L2-Morlet convention, which is **not**
-an amplitude spectrum — the units are `[signal]²·time`. The conversion happens
-in exactly one place, `time_average()`, so there is one normalisation path and
-one test rather than two things to get wrong.
+`Scalogram.power` is `|W(a,b)|²` in the L2-Morlet convention, in
+`[signal]²·time`, not an amplitude spectrum. `time_average()` converts it.
 
-**The cone of influence is a real bandwidth limit, not decoration.** A window
-cannot resolve a period longer than itself, and the CWT is the only estimator
-here that makes that explicit. `time_average()` drops frequencies with no
-edge-free samples rather than emitting zero for them, so a masked spectrum is
-shorter than an unmasked one. That is the honest answer — zero would read as
-"no energy here" instead of "no measurement here", and would take a log-space
-fit to `-inf`.
+**The cone of influence limits the band.** `time_average()` drops frequencies
+with no edge-free samples rather than emitting zero, so a masked spectrum is
+shorter than an unmasked one.
 
-`scalogram.qc()` returns the §4.4.2 checks: lowest resolved frequency, median
-COI coverage, temporal energy concentration (a Gini coefficient — this is what
-separates a glitch from an arrival, which amplitude-only SNR cannot do), and
-the first-half/second-half spectral ratio. They are computed and recorded,
-never used to silently drop a trace.
+`scalogram.qc()` returns: lowest resolved frequency, median COI coverage,
+temporal energy concentration (a Gini coefficient, which separates a glitch
+from an arrival), and the first-half/second-half spectral ratio. They are
+recorded, never used to drop a trace.
 
-> **Gotcha if you port this.** `C_δ`, the reconstruction constant, is *computed*
-> against the actual scale grid rather than taken from Torrence & Compo's table.
-> Substituting the tabulated 0.776 for ω₀=6 looks like a tidy-up and is not: the
-> published figure is the continuum limit, the reconstruction sum is discrete,
-> and using it leaves recovered energy about 7% low. The computed value drifts
-> with `dj` precisely because it is absorbing that discretisation — which is why
-> the recovered *energy* does not drift with `dj`.
+`C_δ` is computed against the actual scale grid, not taken from Torrence &
+Compo's table: the tabulated 0.776 for ω₀=6 is the continuum limit and leaves
+recovered energy about 7% low.
 
 ### `WelchEstimator`
 
-Segment-averaged. Trades frequency resolution for variance, which is the right
-trade for a **noise** window where a stable level matters more than structure.
-Not recommended for signal windows — segmenting a transient means most segments
-contain no signal.
+Segment-averaged: trades frequency resolution for variance. For **noise**
+windows. Not for signal windows, where most segments of a transient contain no
+signal.
 
 ---
 
 ## Smoothing
 
-Smoothing is lossy, and **none of it preserves energy** — that is the point of
-it. A smoothed spectrum no longer satisfies the Parseval contract, so
-`Spectrum.energy()` on one is not meaningful. Every smoother records what it
+No smoother preserves energy, so `Spectrum.energy()` on a smoothed spectrum is
+not meaningful. Every smoother records what it
 did under `meta["smoothing"]`; `specmod.smoothing.is_smoothed()` checks it.
 
-**`LogBinner`** averages into log-spaced bins. Default edges derive from the
-record — `1/T` to Nyquist, the band the record can actually represent. The
-`geometric` statistic (mean of `log10(amp)`) is the default and the right choice
-for a quantity spanning orders of magnitude: an arithmetic mean over a decade of
-amplitudes is dominated by its largest member.
+**`LogBinner`** averages into log-spaced bins. Default edges run from `1/T` to
+Nyquist. The default statistic is `geometric`, the mean of `log10(amp)`.
 
-Log bins over a linear frequency axis are inevitably sparse at the low end. By
-default sparse bins are dropped, which means **two records of different duration
+Empty bins are dropped by default, so **two records of different duration
 produce different-length axes.** For an element-wise signal-to-noise ratio, pin
-the edges and keep the length fixed:
+the edges:
 
 ```python
 binner = LogBinner(f_min=0.5, f_max=40.0, n_bins=60, drop_empty=False)
 ```
 
-Explicit edges are honoured exactly and never clamped to each spectrum's own
-range, precisely so this works.
+Explicit edges are used exactly, never clamped to each spectrum's range.
 
-**`KonnoOhmachi`** smooths with a constant-width window in log-frequency —
-narrow at low frequency, wide at high. It preserves the frequency axis, which is
-what you want before fitting on the original grid. Bandwidth `b` is inverse:
-smaller smooths harder; 40 is conventional.
+**`KonnoOhmachi`** smooths with a constant-width window in log-frequency and
+keeps the frequency axis. Bandwidth `b` is inverse: smaller smooths harder; 40
+is conventional.
 
-**`LogWindow`** is the same idea with the window shape exposed: a fixed width in
-octaves, and `boxcar`, `bartlett` (triangular), `hann`, `hamming`, `blackman` or
-`gaussian` across it. Use it when you want the constant-relative-bandwidth
-behaviour of Konno–Ohmachi and a say in how hard the taper is — or simply
-because it is faster, being a sliding window rather than a full weight matrix.
+**`LogWindow`** is a fixed width in octaves with a chosen shape: `boxcar`,
+`bartlett` (triangular), `hann`, `hamming`, `blackman` or `gaussian`. It slides
+a window rather than building a full weight matrix, so it is faster than
+Konno–Ohmachi.
 
-Which shape matters less than it looks. On an exact `f**-2` power law, which
-every one of them has to return unchanged, the median residual runs from
-`1.3e-8` dex (`blackman`) to `3.4e-4` dex (`boxcar`) — an ordering that tracks
-the taper's smoothness and a spread far below anything a fit would notice.
-**Pick the width first and the shape second.**
+On an exact `f**-2` power law the median residual runs from `1.3e-8` dex
+(`blackman`) to `3.4e-4` dex (`boxcar`). Choose the width first and the shape
+second.
 
-`statistic="median"` is the one option that is not an average: the window
-selects the samples and the median decides, so the shape is ignored. It is
-there for spectra carrying spikes — a power-line tone, a dropout, a telemetry
-glitch — which an average spreads across the whole window. With a single 60×
-spike dropped into that power law, the worst residual across the axis is
+`statistic="median"` takes the median of the samples in the window and ignores
+the shape. It suppresses spikes (a power-line tone, a dropout, a telemetry
+glitch): with a single 60× spike in the power law, the worst residual is
 `1.7e-2` dex for the median against `3.8e-2` for the geometric mean and
-`3.6e-1` for the arithmetic one. It will discard a genuine narrow peak just as
-happily, which is the trade.
+`3.6e-1` for the arithmetic one. It also removes a genuine narrow peak.
 
-One detail in it is worth knowing about, because it is not what the textbook
-description of fractional-octave smoothing gives you. A window symmetric in log
-frequency is **not** a symmetric average over samples: a Fourier grid is uniform
-in Hz, so every window holds more samples above its centre than below in log
-terms, and a plain per-sample mean tilts. Weighting each sample by its share of
-the log axis removes it. Smoothing an exact `f**-2` power law, which has to come
-back unchanged, the median residual is `1.5e-3` dex per-sample against `3.2e-8`
-dex weighted for `hann`. It is on by default; `log_measure=False` gives the
-per-sample behaviour, which is what Konno–Ohmachi does.
+A Fourier grid is uniform in Hz, so a window symmetric in log frequency holds
+more samples above its centre than below, and a per-sample mean tilts. By
+default each sample is weighted by its share of the log axis: on an `f**-2`
+power law the median residual for `hann` is `3.2e-8` dex weighted and `1.5e-3`
+dex per-sample. `log_measure=False` gives the per-sample behaviour, as
+Konno–Ohmachi does.
 
-**`SavitzkyGolay`** fits a sliding polynomial rather than averaging, so it
-flattens a peak far less. It is fitted to `log10(amp)` against `log10(f)` on a
-uniform log-frequency grid — a polynomial in raw amplitude against raw frequency
-spends its degrees of freedom on the falloff and can return a negative
-amplitude. Ringing near the corner and the Nyquist roll-off is what it costs.
+**`SavitzkyGolay`** fits a sliding polynomial to `log10(amp)` against
+`log10(f)` on a uniform log-frequency grid, so it flattens a peak far less than
+an average. It rings near the corner and the Nyquist roll-off.
 
-### What the choice actually changes
+### What the choice changes
 
-Less than it looks, and not where you would expect. **`[fitting] fit_bins` is
-`false` by default, so the fit reads the unsmoothed spectrum.** The smoother's
-whole influence on `Omega` is therefore indirect: it changes the signal-to-noise
-ratio, which changes the band that passes the gate, which changes where the
-plateau is read. The scatter column below is what the choice buys when
-`fit_bins` is on, or when the reduced arrays are what you plot.
+**`[fitting] fit_bins` is `false` by default, so the fit reads the unsmoothed
+spectrum.** The smoother then affects `Omega` only through the signal-to-noise
+ratio, and so the band that passes the gate. The scatter column applies when
+`fit_bins` is on, or to plots of the reduced arrays.
 
 Measured on the 28 PNR windows, everything relative to the shipped default:
 
@@ -644,27 +485,17 @@ Measured on the 28 PNR windows, everything relative to the shipped default:
 | `none` | 28/28 | 0.94 | 1.51 | +0.000 | 0.318 |
 <!-- /measured -->
 
-Three things in that table are worth reading twice.
+- **`log_bins` barely smooths.** 151 log bins over a few hundred Fourier
+  samples put about one sample in most bins, so it leaves the same scatter as
+  `none`.
+- **Every other smoother widens the band** by about a tenth of a decade, as
+  more of the high-frequency tail passes the gate.
+- **The plateau moves by 0.067 dex (0.045 in magnitude) under each of them**,
+  because the low band edge moves from 0.94 to 0.93 Hz.
 
-**The default barely smooths.** `log_bins` leaves the same scatter as `none`,
-because 151 log bins over a window holding a few hundred Fourier samples puts
-roughly one sample in most bins. It reduces the *axis*, not the noise.
-
-**Every real smoother widens the band** by about a tenth of a decade. A smoothed
-ratio crosses the threshold later, so more of the high-frequency tail survives
-the gate — which is a gain if the tail is signal and a risk if it is not.
-
-**The plateau moves by the same 0.067 dex under every one of them**, which is
-0.045 in magnitude. That is not seven methods agreeing about amplitudes; it is
-the low band edge moving from 0.94 Hz to 0.93 Hz under all of them, and the
-plateau being read from there. The amplitudes the fit sees never changed.
-
-Cost, measured once at best of three for the whole comparison over the 28
-windows: `none` 63 ms,
+Cost on one machine, best of three over the 28 windows: `none` 63 ms,
 `savitzky_golay` 140 ms, `log_bins` 143 ms, `log_window` 313 ms,
-`log_window` with `statistic="median"` 688 ms, `konno_ohmachi` 830 ms. The
-spread is one machine's, and the shape of it — Konno–Ohmachi building a full
-weight matrix where `LogWindow` slides a window — is what generalises.
+`log_window` with `statistic="median"` 688 ms, `konno_ohmachi` 830 ms.
 
 ---
 
@@ -679,8 +510,7 @@ adaptive = true                 # mtspec's default; the manuscript does not say
 normalize_to_variance = true    # mtspec's convention
 ```
 
-The first of those is unverified — see `docs/REFACTOR_PLAN.md` §5.2.5. The
-0.1.1 re-run tests it directly.
+`adaptive = true` is unverified: see `docs/REFACTOR_PLAN.md` §5.2.5.
 
 ```{toctree}
 :hidden:

@@ -1,7 +1,6 @@
 """Presentation shared by every plot here.
 
-Small on purpose. It exists so that a decision about how axes look is made
-once, rather than drifting between the single-pair plot and the grid.
+Axis styling shared by the single-pair plot and the grid.
 """
 
 from __future__ import annotations

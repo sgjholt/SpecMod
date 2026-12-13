@@ -132,12 +132,6 @@ class FitSpectrum:
         ``bound_tolerance`` sets how near a bound fails the fit, and is kept
         on the object for :meth:`near_bounds` to report against. Everything
         else goes to lmfit.
-
-        The judgement used to be made *after* the recording, so the
-        ``pass_fitting`` column of every flat file held the value from before
-        the fit ran — ``True``, the class default, on a fresh `FitSpectrum`.
-        The attribute and the table disagreed, and the table is what gets
-        written out and regressed on.
         """
         if bound_tolerance is not None:
             self.bound_tolerance = bound_tolerance
@@ -157,14 +151,10 @@ class FitSpectrum:
 
         Accepts a :class:`specmod.sources.SpectralModel`, a bare callable, or
         ``None`` — in which case the model is whatever ``[model]`` in the
-        configuration asks for. That default is the point: before it existed,
-        ``config.model.source`` was read by nothing and the caller had to pass
-        the right function by hand, so a study file saying
-        ``source = "boatwright"`` silently got Brune.
+        configuration asks for.
 
-        A bare callable still works, because fitting an ad-hoc shape is a
-        legitimate thing to want. It simply carries no provenance:
-        :attr:`spectral_model` is ``None`` and nothing can report what was fitted.
+        A bare callable carries no provenance: :attr:`spectral_model` is
+        ``None``.
         """
         if model is None:
             model = sources.from_config()
@@ -238,9 +228,8 @@ class FitSpectrum:
         ``log10`` amplitude over the fitted band, weighted as the fit was. With
         no arguments it is ``result.chisqr``.
 
-        Nothing stops a value being outside its bound, which is the point: it
-        is how to see whether the misfit goes on falling past the edge of the
-        search space.
+        A value may be outside its bound, to show whether the misfit goes on
+        falling past the edge of the search space.
         """
         result = self.fitted
         parameters = result.params.valuesdict()
@@ -349,21 +338,8 @@ class FitSpectrum:
     def __init_params(self, **params: Any) -> None:
         """Seed the parameters, and floor ``t*`` where the configuration says.
 
-        ``fitting.t_star_min`` existed and was read by nothing. The tutorial
-        did ``fits.set_bounds("ts", min=0.0001)`` by hand and the config value
-        is 1e-4 — the same number — so the setting was a written-down record of
-        something every caller had to remember. Applied here, forgetting it is
-        no longer possible.
-
-        The same applies to ``fc``, and the legacy code knew it — the line
-        ``# self.set_bounds('fc', min=0)`` sat commented out here. It is not a
-        poor fit but an unphysical one: a negative ``t*`` says the wave gained
-        energy travelling, and a corner frequency below zero says nothing at
-        all. lmfit returns either if the misfit surface leans that way: under
-        multitaper with log-binning, which was the default through 0.5, it
-        returned ``fc = -4.45 Hz`` on one PNR station while ``pass_fitting``
-        reported success — because a parameter with no bound cannot be *at*
-        its bound.
+        A negative ``t*`` or corner frequency is unphysical, and lmfit returns
+        either if the misfit surface leans that way.
         """
         # `**params: Any` rather than `float`, because lmfit's `make_params`
         # takes a leading `verbose` argument: a model with a parameter of that
@@ -387,14 +363,8 @@ class FitSpectrum:
     def __check_input(self, signal: Spectrumish) -> bool:
         """Accept anything carrying what the fit reads, not one named class.
 
-        This used to be ``isinstance(signal, spectral.Signal)``, which is the
-        coupling that kept the container holding the legacy pair — nothing
-        could be handed to the fitter unless it *was* that class. What the fit
-        actually needs is the six attributes below, so that is what is checked.
-
-        Named explicitly rather than left to fail at first use: a missing
-        ``bamp`` should say so here, not surface as an AttributeError from
-        inside a band selection three calls later.
+        Checks for the attributes in ``REQUIRED_SPECTRUM_ATTRIBUTES`` and names
+        any that are missing.
         """
         missing = [
             name for name in REQUIRED_SPECTRUM_ATTRIBUTES if not hasattr(signal, name)
@@ -433,13 +403,8 @@ class FitSpectrum:
     def __param_string(self) -> str:
         """``name: value+/-2sigma`` per parameter, or ``name: value`` alone.
 
-        The old version computed ``2 * k.stderr`` unconditionally inside a
-        bare ``except Exception``. ``stderr`` is ``None`` whenever the
-        minimiser estimated no covariance matrix — which Powell, the shipped
-        default, never does — so this raised ``TypeError`` on every fit made
-        with the default configuration, swallowed it, and titled the plot
-        ``NaN``. A missing uncertainty is a property of the method, not a
-        failed fit, so the value is still worth printing.
+        ``stderr`` is ``None`` when the minimiser estimated no covariance
+        matrix, as with Powell.
         """
         parts = []
         for k in self.fitted.params.values():

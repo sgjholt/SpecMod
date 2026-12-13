@@ -48,13 +48,8 @@ class FitSpectra:
         guess: Mapping[str, Mapping[str, float]] | None = None,
         fit_bins: bool | None = None,
     ) -> None:
-        """``guess=None`` derives one, rather than fitting nothing.
-
-        It used to skip `init_fitting` entirely, so `FitSpectra(spectra)` built
-        an object with no models and `fit_spectra()` silently did nothing and
-        produced an empty table. There is a sensible guess available — see
-        :func:`initial_guess` — so that is now the default and an explicit
-        ``guess={}`` is how you say "none".
+        """``guess=None`` derives one with :func:`initial_guess`; ``guess={}``
+        means none.
         """
         self.models = {}
         self.table = pd.DataFrame([])
@@ -203,13 +198,7 @@ class FitSpectra:
             mod.set_bounds(pname, min, max)
 
     def reset(self, name: str = "all") -> None:
-        """Unbind every parameter, on one station or all of them.
-
-        The lookup tested ``name.upper()`` for membership and then indexed with
-        ``name``, so any id not already upper-case passed the check and raised
-        ``KeyError`` on the next line. Station ids are upper-case in practice,
-        which is why it never fired.
-        """
+        """Unbind every parameter, on one station or all of them."""
         if name.upper() == "ALL":
             for mod in self.models.values():
                 mod.reset()
@@ -283,15 +272,9 @@ class FitSpectra:
     def __set_fit_models_to_spectrum(self) -> None:
         """Hand each fit back to the spectrum it came from, where that is possible.
 
-        The legacy `Signal` carries its own fit so that plotting and
-        serialisation can reach it from the spectrum. `core.SpectrumPair` is
-        frozen and cannot, by design — a result writing itself back into its
-        own input is how a container stops being trustworthy.
-
-        Nothing is lost by skipping it: `self.models` is the source of truth
-        either way, and the write-back was only ever a convenience. So this
-        writes where the container accepts it and moves on where it does not,
-        rather than requiring every container to be mutable.
+        `core.SpectrumPair` is frozen and does not accept one; `self.models` is
+        the source of truth either way. This writes where the container accepts
+        it and skips it where it does not.
         """
         for id, mod in self.models.items():
             spectrum = self.spectra[id]
@@ -303,10 +286,8 @@ class FitSpectra:
     def __check_spectra(self, spectra: SpectraLike) -> bool:
         """Accept anything that maps trace ids to paired spectra.
 
-        Was ``isinstance(spectra, spectral.Spectra)``, which is why the fitter
-        could not be handed a :class:`~specmod.core.SpectrumSet` even though it
-        only ever iterates and indexes. Requiring one concrete class was the
-        last thing tying the fitter to the legacy module.
+        It needs ``__iter__``, ``__getitem__`` and ``__len__``, so a
+        :class:`~specmod.core.SpectrumSet` or a mapping works.
         """
         required = ("__iter__", "__getitem__", "__len__")
         missing = [name for name in required if not hasattr(spectra, name)]

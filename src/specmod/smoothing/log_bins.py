@@ -46,10 +46,7 @@ class LogBinner:
         Number of bins.
     statistic
         How to combine samples within a bin. ``geometric`` is the mean of
-        ``log10(amp)``, which is what the pre-refactor code computed and the
-        right choice for a quantity spanning orders of magnitude — an
-        arithmetic mean over a decade of amplitudes is dominated by its largest
-        member.
+        ``log10(amp)``.
     min_count
         Minimum samples for a bin to be kept when ``drop_empty`` is set.
     drop_empty

@@ -7,27 +7,17 @@ source model to that band.
 :::{admonition} Alpha, pre-1.0 — pin an exact version for anything you publish
 :class: warning, dropdown
 
-SpecMod is being rebuilt in the open, so treat everything here as provisional
-until the API settles at 1.0:
-
 - **Names and signatures move between `0.x` releases**, without a deprecation
-  cycle. Breaking changes land in minor bumps by design — that is what `0.x`
-  is for, and the alternative is a deprecation shim on an API that is still
-  being worked out.
-- **Some numbers still move too.** The modern layers (`specmod.config`,
-  `specmod.core`, `specmod.transforms`, `specmod.picks`, `specmod.fitting`)
-  are built and tested against golden references; the modules that have not
-  been reached yet carry pre-refactor behaviour, and a fix there can change a
-  result. Changes that move a published number are called out in the
-  changelog.
+  cycle.
+- **Some numbers can move.** `specmod.config`, `specmod.core`,
+  `specmod.transforms`, `specmod.picks` and `specmod.fitting` are tested
+  against golden references; a fix elsewhere can change a result. The
+  changelog names changes that move a published number.
 - **Pin an exact version for anything you intend to publish**, and keep the
-  configuration stamp that every output carries. Together they are what make a
-  run reproducible while the package underneath is still moving.
+  configuration stamp every output carries.
 
-What will *not* change silently: the units conventions and the Parseval
-contract are pinned by tests, and the golden references fail loudly rather
-than drifting. The [roadmap](roadmap.md) says what has shipped, in which
-version, and what 1.0 will mean.
+The units conventions and the Parseval contract are pinned by tests. The
+[roadmap](roadmap.md) says what has shipped and what 1.0 will mean.
 :::
 
 ```python
@@ -52,7 +42,7 @@ print(fits.table[["id", "llpsp", "fc", "ts"]])
   code written against `0.1` — find out what moved.
 
 [Guides](guides.md)
-: What each stage does and why, and where the conventions are stated: the
+: What each stage does, and the conventions: the
   amplitude convention, the Parseval contract, and the moment and magnitude
   equations.
 
@@ -64,18 +54,13 @@ print(fits.table[["id", "llpsp", "fc", "ts"]])
 : The roadmap, the developer guide, how this site is built, and how a merged
   commit becomes a release.
 
-## Two things worth knowing early
+## Units
 
 **Units are typed.** A spectrum carries its ground-motion domain and amplitude
-convention as attributes. Converting between them is a method that returns a
-new spectrum, so a moment computed from the wrong domain is a type error rather
-than a wrong number.
+convention as attributes; converting between them returns a new spectrum.
 
-**Fit in the units the sensor recorded.** Integrating to displacement
-implicitly low-passes and differentiating to acceleration amplifies
-high-frequency noise, so the record to fit is the one that was measured. The
-model carries a motion factor, so the plateau it reports is the displacement
-one either way.
+**Fit in the units the sensor recorded.** The model carries a motion factor,
+so the plateau it reports is the displacement plateau either way.
 
 ```{toctree}
 :maxdepth: 3

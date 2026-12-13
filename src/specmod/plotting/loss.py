@@ -24,8 +24,8 @@ their fitted values, which is a slice through the best fit. It is exact and
 fast, and it makes every valley look narrower than it is: on one PNR station
 the region within 1.1 times the best misfit covers 0.9% of a corner-frequency
 by ``t*`` slice and 3.2% of the profile. ``profile=True`` refits the others at
-every point, which is the honest picture of a trade-off and costs a fit per
-grid point. See :meth:`specmod.fitting.FitSpectrum.loss_scan`.
+every point, at the cost of a fit per grid point. See
+:meth:`specmod.fitting.FitSpectrum.loss_scan`.
 """
 
 from __future__ import annotations
@@ -222,8 +222,7 @@ def plot_loss(
         Grid points per axis.
     profile
         Refit the parameters not on a panel's axes at every point, rather
-        than holding them at their fitted values. See the module docstring;
-        it is the honest picture of a trade-off and costs a fit per point.
+        than holding them at their fitted values. Costs a fit per point.
     """
     names = list(parameters) if parameters is not None else _varying(fit)
     known = fit.fitted.params.valuesdict()

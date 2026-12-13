@@ -1,22 +1,15 @@
 """The smoother interface.
 
-Smoothing is deliberately separate from estimation. The pre-refactor code baked
-log-binning into ``Spectrum.__init__``, so every spectrum was binned on
-construction with parameters no caller could reach, and the unbinned and binned
-arrays travelled together as ``amp``/``bamp`` with nothing recording which was
-which.
-
-A smoother maps a :class:`~specmod.core.spectrum.Spectrum` to another one. The
-kind, motion, duration and sampling rate are carried through unchanged; only the
-frequency axis and amplitudes move.
+Smoothing is separate from estimation. A smoother maps a
+:class:`~specmod.core.spectrum.Spectrum` to another one. The kind, motion,
+duration and sampling rate are carried through unchanged; only the frequency
+axis and amplitudes move.
 
 Smoothing is lossy
 ------------------
-None of these preserve energy — that is the point of them. A smoothed spectrum
-therefore fails the Parseval contract that :mod:`specmod.transforms` guarantees,
-and :meth:`Spectrum.energy` on one is not meaningful. Every smoother records
-what it did under ``meta["smoothing"]`` so this is visible downstream rather
-than inferred.
+None of these preserve energy, so a smoothed spectrum fails the Parseval
+contract of :mod:`specmod.transforms` and :meth:`Spectrum.energy` on one is not
+meaningful. Every smoother records what it did under ``meta["smoothing"]``.
 """
 
 from __future__ import annotations

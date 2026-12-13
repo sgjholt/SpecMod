@@ -1,26 +1,13 @@
 """Pairing a signal against its noise, and the band that survives the comparison.
 
-This is the typed replacement for ``spectral.SNP`` and ``spectral.Spectra``.
-The numerics are identical — ``tests/test_golden_reference.py`` holds both
-paths to the same 140 window-estimator results — but three structural
-properties change, and they are the reason the rewrite is worth doing.
+:class:`SpectrumPair` holds a signal spectrum and its noise; :class:`SpectrumSet`
+maps channel ids to pairs.
 
-**Configuration is an argument, not an import-time global.** ``spectral.py``
-binds every setting at module import (``BW_METHOD``, ``ROT_METHOD`` and
-eight more). That is why a Brune and a Boatwright model cannot be fitted in one
-session, why tests cannot vary configuration without reimporting, and why they
-cannot run in parallel. Everything here takes its settings as parameters.
-
-**Nothing mutates.** The legacy classes rescale, rotate, interpolate and
-integrate in place, which is what made ``core.Spectrum``'s read-only arrays
-break the pipeline when the estimators were rewired: the containers were
-mutating arrays they did not own. Each step here returns a new object, so a
-spectrum cannot change under a reference someone else is holding.
-
-**The pieces are separable.** The binning, the Parseval rescale, the
-interpolation and the band search are module-level functions over arrays. They
-were private methods reachable only by constructing a full pair from two obspy
-traces, so the only way to test the band search was to run the whole pipeline.
+- **Configuration is an argument.** Every function here takes its settings as
+  parameters.
+- **Nothing mutates.** Each step returns a new object.
+- **The pieces are separable.** The binning, the Parseval rescale, the
+  interpolation and the band search are module-level functions over arrays.
 """
 
 from __future__ import annotations
@@ -144,22 +131,10 @@ def log_bin(
 def _resolution_floor(spectrum: Spectrum) -> float:
     """The lowest frequency ``spectrum`` can actually resolve.
 
-    Read from ``meta`` when it is there, and only derived from the axis when it
-    is not. That order is the whole point. Deriving it works exactly once: the
-    noise is interpolated onto the signal's axis before binning, so from then
-    on ``noise.freq.min()`` is the *signal's* lowest frequency and the noise's
-    own is gone. :func:`specmod.pipeline.spectrum_from_trace` records it on the
-    spectrum for that reason, and until now nothing read it.
-
-    The consequence was that a converted pair had a lower floor than the pair
-    it came from — the shorter noise window's limit silently replaced by the
-    longer signal window's. `to_motion` therefore let the band open into the
-    region below the noise's resolution, where :func:`interpolate_onto` is
-    repeating an edge value rather than reporting a measurement, and the
-    signal-to-noise ratio has an invented denominator.
-
-    Falls back to the axis for a spectrum built by hand rather than by the
-    pipeline, which is the only case where the axis is still the truth.
+    Read from ``meta``, where :func:`specmod.pipeline.spectrum_from_trace`
+    records it, and derived from the axis only for a spectrum built by hand.
+    After interpolation onto the signal's axis, ``noise.freq.min()`` is the
+    signal's lowest frequency, not the noise's.
     """
     recorded = spectrum.meta.get("resolution_floor")
     if recorded is not None:
@@ -299,13 +274,10 @@ class SpectrumPair:
         because the comparison itself is not in question; only the reading of
         it is.
 
-        ``meta["band_imposed"]`` is set to ``"manual"``, for the same reason
-        :class:`~specmod.core.bandwidth.FixedBandwidth` sets it: a band that
-        no ratio chose should not be indistinguishable later from one that was
-        measured. The recorded ``compare`` settings are left alone, so
-        :meth:`to_motion` still replays how the pair was *built* — a domain
-        change re-runs the selector and the hand-chosen band does not survive
-        it, which is honest rather than convenient.
+        ``meta["band_imposed"]`` is set to ``"manual"``, as
+        :class:`~specmod.core.bandwidth.FixedBandwidth` sets it. The recorded
+        ``compare`` settings are left alone, so :meth:`to_motion` re-runs the
+        selector and the hand-chosen band does not survive a domain change.
         """
         if band is not None:
             low, high = float(band[0]), float(band[1])
@@ -428,22 +400,10 @@ class SpectrumPair:
         _require_shared_axis(binned_signal, binned_noise, reducer)
 
         if rotate_noise:
-            # The factor is derived on the binned axis — that is where the
-            # method is defined — and applied to the *unbinned* noise, which
-            # then becomes the single source the binned noise is derived from.
-            #
-            # The order matters and used to be the other way round: the lift
-            # multiplied the bins directly and, separately, the unbinned array
-            # by the factor interpolated up. Those two operations do not agree.
-            # A bin holds the geometric mean of `log10(amp)`, so binning the
-            # lifted noise gives `mean(log a) + mean(log f)` while lifting the
-            # bin gives `mean(log a) + log f(centre)` — equal only where the
-            # factor is flat across the bin.
-            #
-            # The result was that a stored pair's `binned_noise` was not the
-            # binning of its own `noise`, by up to 18.8% on the PNR windows.
-            # Every pair was born inconsistent; a domain change re-bins, so
-            # `to_motion` silently *repaired* it and looked like the culprit.
+            # The factor is derived on the binned axis, where the method is
+            # defined, and applied to the *unbinned* noise; the binned noise is
+            # then re-derived from it, so `binned_noise` is the binning of
+            # `noise`.
             model = _resolve_noise_model(noise_model, rotation_space)
             factor = model.factor(
                 binned_noise.freq, binned_noise.amp, binned_signal.amp
@@ -550,10 +510,7 @@ class SpectrumPair:
         other than destroying the velocity one. This returns a new pair.
 
         **The noise is not lifted again.** ``self.noise`` already carries the
-        lift from the comparison that built this pair, and applying it a second
-        time would compound on every conversion — narrowing the band each time.
-        The pre-refactor code guarded this with a ``ROTATED`` flag; here it
-        falls out of the settings being replayed with ``rotate_noise=False``.
+        lift; the settings are replayed with ``rotate_noise=False``.
 
         **The band can move, and not for the reason it first appears.** The
         *unbinned* signal-to-noise ratio is invariant under a domain change —
@@ -671,13 +628,9 @@ def _resolve_noise_model(
 ) -> NoiseModel:
     """Turn a name, a record or an instance into a model, honouring ``space``.
 
-    ``space`` is a parameter of the boost method alone, and it arrives here as
-    a loose keyword rather than on the model because that is how the legacy
-    configuration stored it. Passing an already-constructed model instead is
-    the way to say what you mean; then the keyword is ignored, because the
-    instance already carries its own — and a record written by
-    :func:`_strategy_record` carries it too, which is what keeps that true
-    across a save and reload.
+    ``space`` is a parameter of the boost method alone. With an
+    already-constructed model, or a record written by :func:`_strategy_record`,
+    the keyword is ignored and the model's own is used.
     """
     if isinstance(noise_model, Mapping):
         name, params = _split_record(noise_model)
@@ -745,11 +698,7 @@ class FittableView:
         # spectrum it was built from. Converting here is the adapter earning
         # its keep.
         meta = dict(self.pair.signal.meta)
-        # The band and the gate belong in a flat fit table: a fitted corner
-        # frequency without the band it was read over is not interpretable,
-        # and it is the first thing anyone comparing two runs asks for. Under
-        # the legacy names, so a flatfile written from either container has the
-        # same columns.
+        # The band and the gate, under their legacy column names.
         meta["pass_snr"] = self.pair.passes
         if self.pair.band is not None:
             meta["lower-f-bound"] = float(self.pair.band[0])

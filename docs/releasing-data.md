@@ -1,11 +1,11 @@
 # Publishing a dataset
 
 How to take an event from an FDSN archive to a hash-pinned entry in
-`specmod.datasets.REGISTRY`. Written to be followed end to end in one sitting.
+`specmod.datasets.REGISTRY`.
 
-Datasets are versioned **by registry name** — `magna_2020_v1` and
-`magna_2020_v2` are separate entries — so a published result pinned to v1 keeps
-fetching v1 after v2 exists. Nothing here ever revises an entry in place.
+Datasets are versioned **by registry name**: `magna_2020_v1` and
+`magna_2020_v2` are separate entries, and a result pinned to v1 keeps fetching
+v1. An entry is never revised in place.
 
 ## Before you start
 
@@ -13,10 +13,8 @@ fetching v1 after v2 exists. Nothing here ever revises an entry in place.
   USGS for the catalogue, in Magna's case).
 - Push access to the repository, and permission to create releases.
 - `specmod` installed from the working tree: `uv pip install -e '.[dev]'`.
-- **`pyproject.toml`'s `tag_regex` in place** — it has been on `main` since
-  v0.2.0. Step 3 creates a `data-v1` tag, and without that constraint the tag
-  silently becomes the package's version number. See "Why the tag prefix
-  matters" below.
+- **`pyproject.toml`'s `tag_regex`**, so the `data-v1` tag from step 3 does
+  not become the package version. See "The tag prefix" below.
 
 ## 1. Fetch
 
@@ -24,58 +22,44 @@ fetching v1 after v2 exists. Nothing here ever revises an entry in place.
 specmod fetch datasets/magna_2020.toml -o build/magna_2020
 ```
 
-This is the only command in the project that touches the network. It resolves
-the hypocentre from the catalogue service named in the config, expands the
-station wildcards against the data centre, cuts each channel to the window
-relative to origin, and writes an `EventDirectory` with a `manifest.json`
-beside it.
+It resolves the hypocentre from the catalogue service named in the config,
+expands the station wildcards against the data centre, cuts each channel to
+the window relative to origin, and writes an `EventDirectory` with a
+`manifest.json` beside it. Magna (88 stations, seven networks) takes a few
+minutes.
 
 The event directory and each waveform file carry the origin in ISO 8601 basic
-format — `20200318T130931.000000Z`, not `2020-03-18T13:09:31.000000Z` — because
-the colons are not legal in a Windows file name, and a source distribution or
-archive containing one is refused by uv 0.13. A fetch made before 0.7 has the
-old names: run `specmod migrate-names build/magna_2020` before archiving it,
-which renames them and updates the manifest to match.
+format, `20200318T130931.000000Z`. For a fetch made before 0.7, run
+`specmod migrate-names build/magna_2020` before archiving it.
 
-Expect it to take a few minutes — Magna is 88 stations across seven networks.
-
-**Check the manifest before going further.** It records what came back, not
-just what was asked for, and this is the moment to read it:
+**Check the manifest**, which records what came back:
 
 ```bash
 python -m json.tool build/magna_2020/manifest.json | head -40
 ```
 
-- `event.origin`, `event.latitude/longitude/depth_km` — check these against the
-  USGS event page for `uu60363602` rather than against memory. The config
-  resolves the hypocentre from ComCat by id, so a wrong id gives a confidently
-  wrong event rather than an error, and nothing downstream would notice.
-- `channels` — the list *after* wildcard expansion. `HH*` does not tell you
-  what you got; this does. A much shorter list than expected usually means a
-  network was not open at that time, not that the request was malformed.
+- `event.origin`, `event.latitude/longitude/depth_km`: check against the USGS
+  event page for `uu60363602`. A wrong ComCat id gives a wrong event, not an
+  error.
+- `channels`: the list after wildcard expansion. A short list usually means a
+  network was not open at that time.
 - `channels_available`, `channels_requested` — what the station query offered,
   and what was asked for after the priority lists narrowed it. A large gap
   between `channels_requested` and `channels` means the archive did not serve
   what its own metadata advertises.
-- `data_centre`, `obspy_version`, `specmod_version`, `fetched_at` — the
-  provenance that makes the response reproducible-ish. It cannot be fully
-  reproducible: FDSN is not content-addressed, archives get backfilled and
-  catalogue solutions revised.
+- `data_centre`, `obspy_version`, `specmod_version`, `fetched_at`: provenance.
+  FDSN is not content-addressed, so a re-fetch can differ.
 
-If any of that is wrong, fix the config and re-fetch. The artefact is about to
-become immutable.
+If any of that is wrong, fix the config and re-fetch before archiving.
 
 ### Picking one instrument per station
 
-A `channel` pattern that names several instruments — `HH*,BH*,HN*,EN*` — returns
-every one of them at every station that has them. Magna's 88 stations return 507
-channels that way, and a station with both a broadband and an accelerometer
-contributes the same ground motion twice: two entries in a `SpectrumSet`,
-weighted as two stations by anything that averages over them.
+A `channel` pattern naming several instruments, `HH*,BH*,HN*,EN*`, returns every
+one of them at every station (507 channels for Magna's 88 stations); a station
+with a broadband and an accelerometer then counts twice.
 
-`channel_priorities` ranks them instead. The first pattern that matches anything
-at a station wins, so the list is read as "a broadband if there is one,
-otherwise an accelerometer":
+`channel_priorities` ranks them: the first pattern that matches anything at a
+station wins. Here, a broadband if there is one, otherwise an accelerometer:
 
 ```toml
 [stations]
@@ -84,29 +68,20 @@ channel_priorities = ["HH[ZNE]", "BH[ZNE]", "HN[ZNE]", "EN[ZNE]"]
 location_priorities = ["", "00", "10"]
 ```
 
-`channel` still says what the data centre may offer; the priorities say which of
-what it offers to keep. A station matching no pattern at all is dropped — the
-list is a restriction as well as a ranking — and the written `inventory.xml` is
-pruned to match, so the archive keeps describing exactly what it holds.
+`channel` says what the data centre may offer; the priorities say which to
+keep. A station matching no pattern is dropped, and `inventory.xml` is pruned
+to match.
 
-Patterns are matched case-sensitively against SEED codes, which are upper case.
-`["*"]` keeps everything, which is how a config says it wants both instruments
-and means it; with no list at all, `fetch` warns that it is fetching co-sited
-instruments and names the stations.
+Patterns are matched case-sensitively against SEED codes. `["*"]` keeps
+everything. With no list, `fetch` warns about co-sited instruments and names
+the stations.
 
 ### What the radius means
 
-`max_radius_km` is cut against the true WGS84 distance from the epicentre, not
-against the degrees FDSN takes. A degree of arc is 110.574 km at the equator and
-111.691 km at the poles, so converting with a single constant moves the boundary
-by up to half a percent — ±0.3 km on a 50 km radius, ±2 km on 400 km. The
-station query is sent deliberately wide and the exact cut is made locally, which
-costs a few extra stations in the query and makes the radius mean kilometres
-wherever the event is.
+`max_radius_km` and `min_radius_km` are kilometres of WGS84 epicentral
+distance. The station query is sent wide and the cut made locally.
 
-The radii are epicentral. For a local array the depth is usually the larger
-term: every station of a 500 m array over a 2 km-deep event is at 2 km
-hypocentral distance.
+The radii are epicentral, not hypocentral.
 
 ## 2. Archive and hash
 
@@ -115,18 +90,12 @@ tar -czf magna_2020_v1.tar.gz -C build magna_2020
 shasum -a 256 magna_2020_v1.tar.gz
 ```
 
-Two things that matter about this command:
+- **`-C build magna_2020`** gives the tarball a single top-level directory,
+  which `datasets.load()` expects.
+- **The digest is the pin.** It goes in the registry entry; a download that
+  does not match fails.
 
-- **`-C build magna_2020`** so the tarball contains a single top-level
-  directory. `pooch.Untar` unpacks it into the cache and `datasets.load()`
-  expects that one directory; a tarball of loose files lands them in the cache
-  root.
-- **The digest is the pin.** Keep the output of `shasum` — it goes in the
-  registry entry, and it is what makes a corrupted or substituted download fail
-  loudly instead of being analysed quietly.
-
-Sanity-check the size before uploading. GitHub release assets are capped at
-2 GB, and anything over a few hundred MB is worth reconsidering as a dataset.
+GitHub release assets are capped at 2 GB.
 
 ## 3. Publish
 
@@ -149,38 +118,25 @@ Then copy the asset's download URL. It looks like:
 https://github.com/sgjholt/SpecMod/releases/download/data-v1/magna_2020_v1.tar.gz
 ```
 
-### Why the tag prefix matters
+### The tag prefix
 
-`data-` is not decoration. Two things in this repository read tags, and both
-have to be told that data tags are not code releases:
+Two things read tags:
 
-- **hatch-vcs**, which derives `specmod.__version__` from `git describe`.
-  setuptools-scm's default `tag_regex` has an optional `(?:[\w-]+-)?` prefix
-  group, so it strips `data-`, reads the remaining `v1` as a version, and the
-  package reports **`1`**. Measured on this repository: `0.1.0.post1.dev173`
-  before the tag, `1` after it. `pyproject.toml` now constrains both
-  `git_describe_command` (`--match "v[0-9]*"`) and `tag_regex`, and
+- **hatch-vcs** derives `specmod.__version__` from `git describe`.
+  `pyproject.toml` constrains `git_describe_command` (`--match "v[0-9]*"`) and
+  `tag_regex`, so a `data-v1` tag is not read as version `1`;
   `tests/test_versioning.py` pins it.
-- **release-please**, which is wired up and has cut three releases. It is
-  configured manifest-first — `.release-please-manifest.json` is the source of
-  truth — rather than inferring the last release by scanning tags, which is
-  what keeps a `data-v1` tag from being read as a code release and offered as
-  `2` next. `include-component-in-tag` is `false`, so its tags are plain `v*`.
-  See [Releasing the software](releasing.md).
-
-If the release feed gets noisy with data tags, the fallback in §5.2.3 of the
-plan is a sibling `sgjholt/specmod-data` repository holding assets only — a
-repo, not a package, so no extra release cycle for code.
+- **release-please** is configured manifest-first
+  (`.release-please-manifest.json`), so a `data-v*` tag is not read as a code
+  release. See [Releasing the software](releasing.md).
 
 ## 4. Register
 
-Two additions to `src/specmod/datasets.py`, landing in the same change as the
-asset they point at — never before. A `load_magna_2020()` that can only 404 is
-worse than its absence.
+Two additions to `src/specmod/datasets.py`, in the same change as the asset
+they point at, never before.
 
-First the event itself. Only `PNR_2019` exists today, and `DatasetSpec` needs
-an `Event`. **Take the values from the manifest**, not from the paper or a web
-page, so that the constant and the artefact cannot disagree:
+First the event. `DatasetSpec` needs an `Event`. **Take the values from the
+manifest**:
 
 ```python
 MAGNA_2020 = Event(
@@ -221,14 +177,13 @@ print(d.catalog())
 "
 ```
 
-A second run against the same `SPECMOD_DATA_DIR` should print the same thing
-without downloading — that is pooch's cache working, and it is what CI relies
-on.
+A second run against the same `SPECMOD_DATA_DIR` prints the same without
+downloading.
 
 ## 5. Test
 
-Tests needing a fetched dataset are marked, so that `pytest -m "not dataset"`
-stays a complete offline run:
+Mark tests that need a fetched dataset, so `pytest -m "not dataset"` runs
+offline:
 
 ```python
 @pytest.mark.dataset
@@ -243,18 +198,16 @@ still complete (`pytest -m "not dataset"`).
 ## If something goes wrong
 
 **The digest does not match on download.** Re-hash the local tarball. If it
-matches locally but not through pooch, the upload was truncated — delete the
-asset and re-attach it. Never "fix" this by updating the hash to whatever
-arrived.
+matches locally but not through pooch, the upload was truncated: delete the
+asset and re-attach it. Do not update the hash to match the download.
 
-**You need to change a published artefact.** You do not change it; you publish
-`data-v2` and add a `magna_2020_v2` entry. The old entry stays and keeps
-working, which is the entire reason versioning is by registry name.
+**To change a published artefact**, publish `data-v2` and add a
+`magna_2020_v2` entry. The old entry stays.
 
 **The tag went out without the `data-` prefix.** Delete the tag and the release
 (`gh release delete v1 --cleanup-tag`), confirm `hatchling version` reports a
-`0.1.0.post*` string again, and re-publish under the right name. Anyone who
-built a wheel in between got a wrongly-versioned one.
+`0.1.0.post*` string again, and re-publish under the right name. A wheel built
+in between has the wrong version.
 
 **`load()` says "Unknown dataset".** The registry entry is not in the installed
 copy of the package — likely an editable install pointing elsewhere, or the
