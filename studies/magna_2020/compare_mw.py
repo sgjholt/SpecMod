@@ -1,4 +1,4 @@
-"""Stage 4 of the Magna reproduction: event Mw from a run's fits, against the paper.
+"""Magna reproduction: event Mw from a run's fits, against the paper.
 
 ``process.py`` writes ``fits/<event>.parquet`` for every event it fits. This
 takes those fits, computes each event's Mw as the paper does, and lines it up
@@ -50,7 +50,7 @@ STATION_CORRECTIONS = REFERENCE / "StationCorrections.csv"
 #: Every other channel is read as a velocity sensor.
 STRONG_MOTION_CODES = frozenset("N")
 
-#: The plan's stage-4 gates (``docs/notes/magna-reproduction.md``).
+#: The Mw checks in ``docs/notes/magna-reproduction.md``.
 GATE_MEDIAN_ABS_DMW = 0.05
 GATE_EVENT_ABS_DMW = 0.1
 GATE_COUNT_MATCH = 0.95
@@ -274,10 +274,11 @@ def compare(magnitudes: pd.DataFrame, catalogue: pd.DataFrame) -> pd.DataFrame:
 
 
 def gates(comparison: pd.DataFrame) -> pd.DataFrame:
-    """The plan's stage-4 gates, measured over the events compared.
+    """The Mw checks in ``docs/notes/magna-reproduction.md``, over the events compared.
 
-    The plan states them over all 635 events and the nine Table S1 events. On
-    a subset they say how the subset does, not whether stage 4 passes.
+    ``docs/notes/magna-reproduction.md`` states them over all 635 events and
+    the nine Table S1 events. Measured over a subset only, they describe the
+    subset, not the full catalogue.
     """
     rows = []
     for label, column in (("corrected", "dmw"), ("uncorrected", "dmw_nsc")):

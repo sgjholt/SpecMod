@@ -226,9 +226,7 @@ ordered by the stage they block.
 | G8 | Optional: **the non-parametric G(R) inversion**, to reproduce Tables S3 and S4 and Figures 3–5 rather than read them. The manuscript and `NODECODES.out` specify it: 18 nodes in all, 15 evenly spaced in log distance over 10–400 km plus nodes at 1, 5.5 and 8 km; an iterative least-squares solve with Lagrange multipliers for ten constraints, which tie nine log₁₀ M0 to the Pang *et al.* (2020) moment tensors and set the station corrections to sum to zero; first- and second-derivative smoothing with SF = 1.35, taken from an L-curve over 20 values from 0.01 to 5.00. The data selection is: stations with Ω from at least five events; events with at least three stations spanning a fifth of 4.5–400 km, one of them UU.ASU4, UU.ASU5 or UU.NOQ. The manuscript reports 10,700 observations, 541 events and 88 stations; `EVCODES.out` lists 551 events. The published G(R) and S_j are committed, so a rebuilt inversion has a target. | — | Not needed for stages 1–4 |
 
 G5 stays open: it compares against the Ω database, which is not in hand (open
-question 1). G7 and G8 are optional and not built. Everything else is in four
-PRs: #61, #62, #64 and #65. #65 is stacked on #61, so #61 merges first; #62
-and #64 are independent of both. #63 was combined into #61.
+question 1). G7 and G8 are optional and not built. Every other gap is built.
 
 ## Run stages
 
@@ -351,9 +349,8 @@ into the budget.
 
 Because events are independent, N workers should cut the wall time by up to N,
 as long as the disk keeps up (untested). A
-6-worker run would be about 35–60 min of compute. The fetch is not estimated:
-FDSN is unreachable from the environment this plan was written in, so
-the pilot's per-event fetch time sets that budget. Keep fetch concurrency low
+6-worker run would be about 35–60 min of compute. The fetch is not estimated.
+The pilot's per-event fetch time sets that budget. Keep fetch concurrency low
 (2 workers) and check EarthScope's current usage policy before raising it.
 
 **Memory (estimate).** One copy of one event as float64 is 507 × 36,000 × 8 B ≈

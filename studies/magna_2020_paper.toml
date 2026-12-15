@@ -10,8 +10,8 @@
 #   Seismological Research Letters.
 #
 # Several values here differ from SpecMod's shipped defaults, which were tuned
-# for later studies. That drift is why this file exists — see
-# docs/REFACTOR_PLAN.md §5.2.5. Differences from the defaults:
+# for later studies; see docs/REFACTOR_PLAN.md §5.2.5. Differences from the
+# defaults:
 #
 #   windows.s_velocity      3.4  (default 2.9)
 #   windows.noise_shift     0.5  (default 0.2)
@@ -59,33 +59,22 @@ noise_shift = 0.5
 
 
 [transform]
-# Amplitudes here are unchanged by the refactor. The pipeline reports the
-# unfolded Fourier transform magnitude |X(f)| = |rfft(x)|*dt, which is the
-# convention Omega is defined in: the displacement plateau is |X(f->0)| =
-# |integral u dt| and M0 is proportional to it.
+# The pipeline reports the unfolded Fourier transform magnitude
+# |X(f)| = |rfft(x)|*dt, which is the convention Omega is defined in: the
+# displacement plateau is |X(f->0)| = |integral u dt| and M0 is proportional
+# to it.
 #
-# The pre-refactor code computed the same quantity as
-# `sqrt(PSD * len(freq) / sampling_rate)`, which is identical to the
-# `sqrt(PSD * T / 2)` used now whenever `len(freq)*dt == T/2` -- i.e. for any
-# unpadded one-sided transform, which is what these windows were. Keying it off
-# T instead of len(freq) fixes the padding sensitivity (REFACTOR_PLAN §2.2)
-# without moving the values, so this study reproduces.
-#
-# Watch for it if you enable n_fft, or switch to `estimator = "prieto"`, whose
-# frequency axis is full-length: under the old formula either would have
-# silently rescaled Omega.
+# If you enable n_fft, or switch to `estimator = "prieto"`, whose frequency
+# axis is full-length, check that Omega is unchanged: the amplitude
+# normalisation is keyed off the record duration T, not len(freq).
 #
 # "a multitaper method (Prieto et al., 2009)".
 estimator = "multitaper"
 time_bandwidth = 3.0
 n_tapers = 5
-# UNVERIFIED, and pinned deliberately. mtspec's default was true and the
-# manuscript does not say, so this matches mtspec. It is written explicitly so
-# that changing the package default can never move what this file means — and
-# that default has already moved twice: off while SpecMod's adaptive weighting
-# was collapsing for off-centre transients, then back on once that was
-# diagnosed as a units bug in Thomson's Eq. 5.1b regularisation term and fixed.
-# If the 0.1.1 re-run disagrees, try false.
+# UNVERIFIED. mtspec's default was true and the manuscript does not say, so
+# this matches mtspec. Pinned so a change to the package default cannot change
+# what this file means. If the 0.1.1 re-run disagrees, try false.
 adaptive = true
 # mtspec rescaled the spectrum to integrate to the record variance (the same
 # `sscal = xvar / (sum(spec)*df)` that Prieto's multitaper package still does),
@@ -103,10 +92,9 @@ n_bins = 151
 
 
 [snr]
-# UNVERIFIED. Refuses bandwidth below what the shorter of the signal and noise
-# windows can resolve. The pre-refactor code had no such check, so on this
-# dataset 6 of 28 pairs selected a band whose low end was measured against an
-# extrapolated noise level. Set false to reproduce that exactly.
+# UNVERIFIED. When true, refuses bandwidth below the lowest frequency both the
+# signal and the noise windows resolve. The published selection had no such
+# check; false reproduces it.
 resolution_floor = false
 
 # "select spectra that have a signal-to-noise ratio greater than 3 in the
