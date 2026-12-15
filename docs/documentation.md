@@ -140,7 +140,8 @@ the code: inputs, outputs, equations, parameters,
 defaults, assumptions and limits. A design decision that changes how someone
 uses the code gets one plain sentence in the section it affects.
 
-Cut on sight, here and in docstrings and comments:
+Cut on sight, here, in `studies/` (scripts and study files), and in
+docstrings and comments:
 
 - why a page, section or equation exists, or why documentation or theory is
   useful;

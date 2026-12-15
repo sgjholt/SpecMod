@@ -28,8 +28,8 @@ everything. A failure is recorded, not raised, and ``--retry-failed`` runs
 the failed events again.
 
 Every step that ObsPy owns is named where it happens. The response
-correction has no pre-filter, because the paper names none (plan open
-question 9).
+correction has no pre-filter, because the paper names none (open question 9
+in docs/notes/magna-reproduction.md).
 """
 
 from __future__ import annotations
@@ -203,7 +203,8 @@ def _load_and_correct(
     counts["traces_without_metadata"] = len(stream) - len(placed)
 
     # 2. A gap inside the record would be read as signal. Merge what touches,
-    # and drop what still has a hole (open question 7 asks what 0.1.1 did).
+    # and drop what still has a hole (open question 7 in
+    # docs/notes/magna-reproduction.md asks what 0.1.1 did).
     placed.merge(method=1)
     whole = obspy.Stream([tr for tr in placed if not hasattr(tr.data, "mask")])
     counts["traces_with_gaps"] = len(placed) - len(whole)

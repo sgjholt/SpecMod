@@ -1,7 +1,6 @@
 """Build ``choosing-a-transform.ipynb``.
 
-One builder per notebook, named after the notebook it writes — see
-``_notebook.py`` for why the correspondence is derived rather than declared.
+One builder per notebook, named after the notebook it writes.
 
 Run it from anywhere:
 
