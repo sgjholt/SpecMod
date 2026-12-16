@@ -170,6 +170,47 @@ not vote in the event value. `fit_spectra` logs a warning for each, with the
 `set_bounds` call that opens the search space, and `near_bounds()` returns the
 list.
 
+## In progress — not yet released
+
+Merged on `main`, and it will name its version when a release goes out.
+
+### Spectrum selection and windows read the configuration
+
+- `[snr] assert_bandwidths` is applied: a signal-noise pair is rejected unless
+  its signal-to-noise ratio reaches `[snr] tolerance` in every band of
+  `[snr] bands`. `[snr] band_snr_method` sets whether each band's ratio is
+  taken on the unbinned or the log-binned spectra.
+- The windowing functions in `specmod.preprocess` take unset arguments from
+  `[windows]`. `[windows] arrival_distance` sets the distance arrivals are
+  timed over.
+- `preprocess.to_radial_transverse` rotates each station's horizontals to
+  radial and transverse by their inventory azimuths, keeping the component
+  `[windows] component` names.
+- A configuration that sets a setting no code reads to a non-default value is
+  refused.
+
+[Upgrading](upgrading.md#from-08-to-the-next-release) lists what changes for
+an existing configuration.
+
+### Event Mw as the Magna paper computes it
+
+- `event_magnitude(statistic="median", station_corrections=...)` gives the
+  median of station Mw with station corrections, and reports the standard
+  deviation and standard error.
+- `spreading.Tabulated.from_log10` reads a published `log10 G(R)` table.
+- `LayeredMedium.from_model96` reads a layered velocity model, and
+  `event_magnitude(medium=..., source_depth_km=...)` takes ρ and β at each
+  event's source depth ([moment and magnitude](processing.md#the-medium-at-the-source)).
+
+### Processing a catalogue
+
+- `specmod fetch-catalogue` fetches every event in a catalogue file, each
+  with its hypocentre from the catalogue.
+- `studies/magna_2020/process.py` processes fetched events into spectra and
+  fits, resumably, one event per worker.
+- `docs/notebooks/magna-mw-comparison.ipynb` compares each event's Mw from a
+  run with the Magna catalogue.
+
 ## Planned
 
 ### 1.0 — the API stops moving
