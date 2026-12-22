@@ -1,7 +1,6 @@
 """Build ``magna-mw-comparison.ipynb``.
 
-One builder per notebook, named after the notebook it writes — see
-``_notebook.py`` for why the correspondence is derived rather than declared.
+One builder per notebook, named after the notebook it writes.
 
 Run it from anywhere:
 
@@ -16,7 +15,7 @@ code = notebook.code
 
 
 md("""
-# Magna 2020, stage 4: event Mw against the published catalogue
+# Magna 2020: event Mw against the published catalogue
 
 Holt *et al.* report Mw for 635 events of the 2020 Magna, Utah, sequence in
 `CombinedCatalogFinal.csv` (Table S7). This notebook computes the same
@@ -42,8 +41,9 @@ hypocentral distance, and the event Mw the **median** of station Mw. Ω is each
 channel's stage-two plateau, fitted with the event corner fixed.
 
 **What it can show.** Whatever subset of events the run fitted is compared;
-nothing assumes all 635. The plan's stage-4 gates are measured over that
-subset, which says how the subset does, not whether stage 4 passes.
+nothing assumes all 635. The Mw checks in docs/notes/magna-reproduction.md
+are measured over this subset only, so they describe the subset, not the full
+catalogue.
 """)
 
 code("""
@@ -204,9 +204,9 @@ else:
 """)
 
 md("""
-## 6. The plan's gates, over this subset
+## 6. Mw checks, over this subset
 
-From `docs/notes/magna-reproduction.md`, stage 4: median |ΔMw| ≤ 0.05, every
+The Mw checks in docs/notes/magna-reproduction.md: median |ΔMw| ≤ 0.05, every
 Table S1 event within 0.1, and the station count matching for at least 95% of
 events. The nine Table S1 events are not identified in the reference files,
 so the 0.1 row reports the share of all compared events instead, with no
@@ -236,11 +236,12 @@ md("""
 - **Ω is this run's.** The paper's Ω database is not available, so a ΔMw mixes
   any difference in the fits with any in the magnitude step.
 - **Channel choice.** Table S4 gives COY and UT01 one row, typed SM, while the
-  R1 manuscript says UT01 was preferred (plan open question 8).
+  R1 manuscript says UT01 was preferred
+  (open question 8 in docs/notes/magna-reproduction.md).
 - **The medium.** No interpolation between layers, and a depth on a layer top
-  takes the layer below (plan open question 11).
-- **541 or 551 events** in the inversion behind G(R) and S_j (plan open
-  question 14).
+  takes the layer below (open question 11 in docs/notes/magna-reproduction.md).
+- **541 or 551 events** in the inversion behind G(R) and S_j
+  (open question 14 in docs/notes/magna-reproduction.md).
 """)
 
 notebook.write()
