@@ -94,7 +94,7 @@ def _single_frequency_dft(
     exact and fast enough as one matmul.
     """
     phase = np.exp(-1j * np.outer(omega, np.arange(tapers.shape[0])))
-    result: NDArray[np.complex128] = phase @ tapers
+    result: NDArray[np.complex128] = np.asarray(phase @ tapers, dtype=np.complex128)
     return result
 
 
