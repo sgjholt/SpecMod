@@ -35,6 +35,11 @@ The conventions are stated in the sections that apply them:
 
 ## Working with data
 
+[From a fit table to Mw](magnitudes.md)
+: Station and event moment magnitude from a fit table with
+  `specmod.magnitude`: constants, spreading, one value per station, outlier
+  rejection, minimum stations and station corrections.
+
 [Publishing a dataset](releasing-data.md)
 : Taking an event from an FDSN archive to a hash-pinned entry in the registry,
   so a result can be reproduced from the same bytes.
@@ -46,5 +51,6 @@ The conventions are stated in the sections that apply them:
 processing
 choosing-a-transform
 pick-formats
+magnitudes
 releasing-data
 ```
