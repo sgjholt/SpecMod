@@ -14,9 +14,9 @@ path-term synthetic.
 | `amplitudes.csv` | 7,728 rows: `Evid`, `Net`, `Sta`, `Rhyp` (km) and `halfAmpH`, the amplitude the model inverts as `log10 A`. Each value is the source's text, unchanged | the same columns of `catalogs/amplitudes/yellowstone.amps.clean.geobalanced.csv` |
 | `events.csv` | 6,225 events before the selection: `Evid`, `EqLon`, `EqLat`, `EqDep` (km) and `Namps`, the event's number of amplitudes. Each value is the source's text, unchanged | the same columns of `catalogs/events/yellowstone.events.clean.csv` |
 | `stations.csv` | 20 stations: `Net`, `Sta`, `SLat`, `SLon`, `SElev` (km). Each value is the source's text, unchanged; every row of a station gives the same values | the same columns of `catalogs/amplitudes/yellowstone.amps.clean.geobalanced.csv`, one row per station |
-| `model.json` | the regularisation weight `alpha` (21.886), the 39 distance nodes (3–180 km), `-log A0` at each node (`logA0n`), ML per event (`MLi`, 1,383), the correction per station (`Sj`, 20), and the constraints: four ML fixed to moment-tensor Mw, and `Sj` summing to zero | the same fields of `mlinversion/.model/YPML-model-MLi-4-Sj-1.json`, values unchanged |
-| `YPML-model-MLi-4-Sj-1-DIST-CORR.csv` | `logA0n` at each node | `miscmeta/`, byte for byte |
-| `YPML-model-MLi-4-Sj-1-STA-CORR.csv` | `Sj` per station | `miscmeta/`, byte for byte |
+| `model.json` | the regularisation weight `alpha` (21.886), the 39 distance nodes (3–180 km), `-log A0` at each node (`logA0n`), ML per event (`MLi`, 1,383), the correction per station (`Sj`, 20), and the constraints: four ML fixed to moment-tensor Mw, four `Sj` fixed (MB.BUT −0.23, US.AHID −0.43, US.BOZ 0.17, US.BW06 −0.15), and `Sj` summing to zero | the same fields of `mlinversion/.model/YPML-model-MLi-4-Sj-5.json`, the published model, values unchanged |
+| `YPML-model-MLi-4-Sj-5-DIST-CORR.csv` | `logA0n` at each node | `miscmeta/`, byte for byte |
+| `YPML-model-MLi-4-Sj-5-STA-CORR.csv` | `Sj` per station | `miscmeta/`, byte for byte |
 
 The selection (`catops/catops/geobalance.py`): a grid of 34 × 34 × 5 cells
 over longitude −113.5 to −109, latitude 43.7 to 45.7 and depth 0 to 25 km,
@@ -24,6 +24,10 @@ each cell `(low, high]` on every axis; in each cell the 10 events with the
 most amplitudes. Two events fall outside the grid and are kept. The 12 events
 with moment tensors in the source's `catalogs/events/MTCAT.csv` are added
 whatever their cell. The result is the 1,383 events in `amplitudes.csv`.
+
+The model here is the published one, `YPML-model-MLi-4-Sj-5`; the
+source's `YPML-model-MLi-4-Sj-1` is a preliminary inversion without the four
+fixed station corrections, and is not copied.
 
 The model:
 
@@ -38,15 +42,15 @@ the normal equations under the constraints, by Lagrange multipliers.
 |---|---|
 | `af358d38ece21036d668cf89aea1d898b9800f3afd98bd50da8c40e1d631dfff` | `catalogs/amplitudes/yellowstone.amps.clean.geobalanced.csv` |
 | `6774fdcc956e51ec951158a4a5c0884712a967942b42c55cf8cf227f4f17b0f9` | `catalogs/events/yellowstone.events.clean.csv` |
-| `f457165d29e997fa55bc3c6d104fa3897ba9c90cd2fb5c20884cf2fe775535f3` | `mlinversion/.model/YPML-model-MLi-4-Sj-1.json` |
-| `32645b8ced88f60acb7abf8a3942cfd401b7b52dd17ad0f44c0e9092c2d31689` | `miscmeta/YPML-model-MLi-4-Sj-1-DIST-CORR.csv` |
-| `40ecd1bc89603f70c0a7c986a0532eb24b78c8c7004ebffafe172758181a2a98` | `miscmeta/YPML-model-MLi-4-Sj-1-STA-CORR.csv` |
+| `3682f65e4f194200eb5b914df08b42a02ae294c60baf782c25f46b083ed62f55` | `mlinversion/.model/YPML-model-MLi-4-Sj-5.json` |
+| `1539caefbc0bd93dab07bd8e06640695a6ac617c3f09cd6fe6f7ca71786dd0d6` | `miscmeta/YPML-model-MLi-4-Sj-5-DIST-CORR.csv` |
+| `ff28aa2df8057e035ddb99e17abf42395b17773bf224cf557c32f634387ea555` | `miscmeta/YPML-model-MLi-4-Sj-5-STA-CORR.csv` |
 
 | SHA-256 of the file here | File |
 |---|---|
 | `3532b23e5fcd8d576e579a19f177a3fafa546d90d62b551ce10e5bd9972df30c` | `amplitudes.csv` |
 | `2e588b9c3a025065d6cc3c05c17ecb764da4a8b5fe6be7e6c789bd52bab7a21c` | `events.csv` |
 | `04ab44b4e018f13b739923479b1cae332da27fd8faa242c0d5107a56d694be52` | `stations.csv` |
-| `64444de8cfbbf323350b5ba89e4607e9bee8c572ebfcc522d8766bcd5c0833d9` | `events.csv` | 6,225 events before the selection: `Evid`, `EqLon`, `EqLat`, `EqDep` (km) and `Namps`, the event's number of amplitudes. Each value is the source's text, unchanged | the same columns of `catalogs/events/yellowstone.events.clean.csv` |
-| `stations.csv` | 20 stations: `Net`, `Sta`, `SLat`, `SLon`, `SElev` (km). Each value is the source's text, unchanged; every row of a station gives the same values | the same columns of `catalogs/amplitudes/yellowstone.amps.clean.geobalanced.csv`, one row per station |
-| `model.json` |
+| `eb58a676e86f616b5aa31b18077e6ff3098400f68feeb080d575bb2ff8442fd8` | `model.json` |
+| `1539caefbc0bd93dab07bd8e06640695a6ac617c3f09cd6fe6f7ca71786dd0d6` | `YPML-model-MLi-4-Sj-5-DIST-CORR.csv` |
+| `ff28aa2df8057e035ddb99e17abf42395b17773bf224cf557c32f634387ea555` | `YPML-model-MLi-4-Sj-5-STA-CORR.csv` |

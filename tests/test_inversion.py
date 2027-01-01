@@ -15,6 +15,7 @@ inversion returns those values within its own standard errors.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -27,15 +28,20 @@ from specmod.inversion import (  # noqa: E402
     Problem,
     Term,
     UnderdeterminedError,
+    bootstrap_plateau,
     coverage,
     distance_nodes,
     hard,
     invert_plateau,
+    node_diagnostics,
     pick_smoothing,
     plateau_problem,
     plot_coverage,
     soft,
+    with_nodes,
 )
+from specmod.inversion.anchors import hutton_boore_1987  # noqa: E402
+from specmod.inversion.bootstrap import multiplicities, resample  # noqa: E402
 from specmod.inversion.plateau import _log10_k  # noqa: E402
 from specmod.inversion.terms import (  # noqa: E402
     codes,
@@ -45,6 +51,7 @@ from specmod.inversion.terms import (  # noqa: E402
     interpolated,
     roughness,
     sum_to_zero,
+    value_at,
 )
 from specmod.magnitude import (  # noqa: E402
     LayeredMedium,
@@ -791,3 +798,217 @@ def test_a_pick_at_the_end_of_the_scan_warns(monkeypatch: pytest.MonkeyPatch) ->
             nodes_km=_published()[0],
             known_mw={"ev000": float(mw[0])},
         )
+
+
+# ----------------------------------------------------- bootstrap, nodes, anchor
+
+
+class TestBootstrap:
+    """Error bars from the spread over resampled data.
+
+    For least squares with Gaussian noise the bootstrap should agree with the
+    analytic standard errors, which gives a check that needs no formula of
+    its own: resampling whole events must reproduce the errors the normal
+    matrix gives.
+    """
+
+    def test_it_agrees_with_the_analytic_errors(self) -> None:
+        """50 events, 20 draws: the bootstrap standard error of every node of g
+        is within a factor 1.7 of the analytic one (20 draws estimate a
+        standard deviation to about 16%)."""
+        table, mw, *_ = _synthetic(n_events=50, seed=12)
+        options = {
+            "nodes_km": _published()[0],
+            "known_mw": {f"ev{i:03d}": float(mw[i]) for i in range(5)},
+            "smoothing": 1.35,
+        }
+        analytic = invert_plateau(table, **options).spreading["stderr"].to_numpy()
+        drawn = bootstrap_plateau(table, draws=20, seed=0, **options)
+        ratio = drawn.table("spreading")["stderr"].to_numpy() / analytic
+        assert np.all((ratio > 1 / 1.7) & (ratio < 1.7))
+        assert drawn.failed == 0
+
+    def test_events_are_drawn_whole_and_known_ones_always(self) -> None:
+        """A draw by event keeps each event's rows together, holds every event
+        in ``always``, and has as many events as the table."""
+        table, *_ = _synthetic(n_events=30, seed=13)
+        sample = resample(table, np.random.default_rng(1), always=["ev000", "ev001"])
+        assert {"ev000", "ev001"} <= set(sample["event"])
+        assert sample["event"].nunique() <= 30
+        per_event = table.groupby("event").size()
+        for event, n in sample.groupby("event").size().items():
+            assert n % per_event[event] == 0 or event in {"ev000", "ev001"}
+
+    def test_draws_as_weights_match_draws_as_tables(self) -> None:
+        """A draw expressed as weights on the original rows: every row of a
+        drawn event carries the number of times its event was drawn; the
+        rows of an event kept in every draw are redrawn among themselves, so
+        their weights sum to the event's size; single-row draws sum to the
+        table's size."""
+        table, *_ = _synthetic(n_events=30, seed=13)
+        counts = multiplicities(table, np.random.default_rng(2), always=["ev000"])
+        for event, rows in table.groupby("event").groups.items():
+            c = counts[np.asarray([table.index.get_loc(i) for i in rows])]
+            if event == "ev000":
+                assert c.sum() == len(rows)
+            else:
+                assert len(set(c.tolist())) == 1
+        rows = multiplicities(table, np.random.default_rng(2), groups=None)
+        assert rows.sum() == len(table)
+
+    def test_rows_can_be_drawn_singly(self) -> None:
+        """With groups=None single observations are drawn, the table's size."""
+        table, *_ = _synthetic(n_events=30, seed=13)
+        sample = resample(table, np.random.default_rng(1), groups=None)
+        assert len(sample) == len(table)
+
+
+def _bent(seed: int = 3) -> tuple[pd.DataFrame, dict[str, float], Any]:
+    """Plateaus whose log10 G is -log10 R plus a 0.4 bump at 60 km, 0.08 wide in
+    log10 R: a bend that straight lines between coarse nodes cannot follow."""
+
+    def g_true(r: Any) -> Any:
+        return -np.log10(r) + 0.4 * np.exp(
+            -(((np.log10(r) - np.log10(60)) / 0.08) ** 2)
+        )
+
+    rng = np.random.default_rng(seed)
+    mw = rng.uniform(1, 4, 200)
+    site = rng.normal(0, 0.2, 30)
+    site -= site.mean()
+    rows = [
+        (
+            f"e{i:03d}",
+            f"S{j:02d}",
+            float(np.exp(rng.uniform(np.log(5), np.log(300)))),
+            i,
+            j,
+        )
+        for i in range(200)
+        for j in rng.choice(30, 12, replace=False)
+    ]
+    table = pd.DataFrame(rows, columns=["event", "station", "rhyp", "i", "j"])
+    table["llpsp"] = (
+        1.5 * mw[table["i"]]
+        + 9.1
+        - _log10_k(None)
+        + g_true(table["rhyp"])
+        + site[table["j"]]
+        + rng.normal(0, 0.15, len(table))
+    )
+    return table, {f"e{i:03d}": float(mw[i]) for i in range(5)}, g_true
+
+
+class TestNodeDiagnostics:
+    """Where the data support more nodes, or fewer.
+
+    Between two nodes g is a straight line. If the true curve bends there,
+    the residuals show a bump across the interval, c in
+    residual = a + b*t + c*t*(1 - t). The diagnostics test c against its
+    error and suggest a node in the middle where it is significant; they also
+    mark nodes that sit on the line through their neighbours, which could go.
+    """
+
+    def test_the_bend_is_found_where_it_is(self) -> None:
+        """Eight coarse nodes from 5 to 300 km: the intervals either side of
+        60 km have |bend_t| above 3 and get a suggested node; intervals far
+        from the bump do not."""
+        table, known, _ = _bent()
+        coarse = np.geomspace(5, 300, 8)
+        result = invert_plateau(table, nodes_km=coarse, known_mw=known, smoothing=0)
+        intervals, _ = node_diagnostics(result)
+        flagged = intervals[intervals["split_km"].notna()]
+        assert len(flagged) >= 1
+        assert ((flagged["low_km"] < 100) & (flagged["high_km"] > 30)).all()
+        assert intervals.loc[0, "split_km"] != intervals.loc[0, "split_km"]  # nan
+
+    def test_adding_the_suggested_nodes_fits_better(self) -> None:
+        """With the suggested nodes added, the misfit drops."""
+        table, known, _ = _bent()
+        coarse = np.geomspace(5, 300, 8)
+        before = invert_plateau(table, nodes_km=coarse, known_mw=known, smoothing=0)
+        intervals, _ = node_diagnostics(before)
+        refined = with_nodes(coarse, add=intervals["split_km"])
+        after = invert_plateau(table, nodes_km=refined, known_mw=known, smoothing=0)
+        assert refined.size > coarse.size
+        assert after.solution.misfit < before.solution.misfit
+
+    def test_nodes_on_a_straight_curve_are_removable(self) -> None:
+        """For the published g, sampled with nodes that add nothing between
+        already-straight stretches, interior nodes within their error of the
+        line through their neighbours are marked removable."""
+        table, mw, *_ = _synthetic(n_events=150, seed=14)
+        result = invert_plateau(
+            table,
+            nodes_km=_published()[0],
+            known_mw={"ev000": float(mw[0])},
+            smoothing=1.35,
+        )
+        _, nodes = node_diagnostics(result)
+        assert not nodes["removable"].iloc[0]
+        assert not nodes["removable"].iloc[-1]
+        assert nodes["removable"].iloc[1:-1].any()
+
+    def test_with_nodes(self) -> None:
+        """Nodes are added and removed by value; the end nodes stay."""
+        assert with_nodes([1, 10, 100], add=[30.0, np.nan], remove=[10]).tolist() == [
+            1,
+            30,
+            100,
+        ]
+        with pytest.raises(ValueError, match="not a node"):
+            with_nodes([1, 10, 100], remove=[5])
+        with pytest.raises(ValueError, match="first and last"):
+            with_nodes([1, 10, 100], remove=[100])
+
+
+class TestAnchor:
+    """A local-magnitude correction fixed at one distance.
+
+    In log10 A = log10 A0(R) + ML - S_j, adding c to every ML and taking it
+    from log10 A0 changes nothing; fixing log10 A0 at one distance removes
+    that freedom. Hutton and Boore (1987) give -log10 A0 = 3.0 at 100 km, the
+    definition of ML.
+    """
+
+    def test_hutton_and_boore(self) -> None:
+        """3.0 at 100 km, and 1.99 at 17 km from
+        1.11 log10(r/100) + 0.00189 (r - 100) + 3.0."""
+        assert hutton_boore_1987(100.0) == pytest.approx(3.0)
+        assert hutton_boore_1987(17.0) == pytest.approx(1.989, abs=1e-3)
+
+    def test_an_anchor_fixes_the_level(self) -> None:
+        """Synthetic amplitudes from a known log10 A0: with no ML fixed, the
+        problem is underdetermined; with log10 A0(100 km) fixed to the true
+        value it is determined, and the curve and the ML come back."""
+        rng = np.random.default_rng(15)
+        nodes = np.array([10.0, 30.0, 100.0, 200.0])
+        true_a0 = -hutton_boore_1987(nodes)
+        ml = rng.uniform(1, 4, 40)
+        rows = [(i, float(r)) for i in range(40) for r in rng.uniform(10, 200, 10)]
+        event = np.array([i for i, _ in rows])
+        r = np.array([d for _, d in rows])
+        log_a = np.interp(r, nodes, true_a0) + ml[event] + rng.normal(0, 0.05, r.size)
+
+        def problem(constraints: list) -> Problem:  # type: ignore[type-arg]
+            return Problem(
+                parameters={"a0": nodes.tolist(), "ml": list(range(40))},
+                terms=[
+                    Term("distance", interpolated("a0", nodes, "r", log=False)),
+                    Term("magnitude", indexed("ml", "event")),
+                ],
+                data={"r": r, "event": event},
+                observed=log_a,
+                constraints=constraints,
+            )
+
+        assert "+a0 -ml" in problem([]).check().trade_offs
+        anchor = hard("ML at 100 km", value_at("a0", nodes, 100.0, -3.0, log=False))
+        solution = problem([anchor]).solve()
+        assert solution.parameters["a0"][2] == pytest.approx(-3.0, abs=1e-12)
+        assert solution.parameters["a0"] == pytest.approx(true_a0, abs=0.05)
+        assert solution.parameters["ml"] == pytest.approx(ml, abs=0.1)
+
+    def test_an_anchor_outside_the_nodes_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="outside the nodes"):
+            value_at("a0", [10.0, 100.0], 300.0, -3.0)

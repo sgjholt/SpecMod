@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-__all__ = ["Coverage", "coverage", "distance_nodes", "plot_coverage"]
+__all__ = ["Coverage", "coverage", "distance_nodes", "plot_coverage", "with_nodes"]
 
 
 def distance_nodes(
@@ -212,3 +212,33 @@ def plot_coverage(
             ax.axvline(node, color="C1", lw=0.6)
     fig.tight_layout()
     return fig
+
+
+def with_nodes(
+    nodes_km: ArrayLike,
+    *,
+    add: ArrayLike = (),
+    remove: ArrayLike = (),
+) -> NDArray[np.float64]:
+    """``nodes_km`` with nodes added and removed, sorted.
+
+    For acting on :func:`~specmod.inversion.plateau.node_diagnostics`: add its
+    ``split_km`` values, remove its ``removable`` nodes, or any others. A node
+    to remove that is not among the nodes raises; the first and last cannot
+    be removed.
+    """
+    nodes = np.asarray(nodes_km, dtype=np.float64)
+    gone = np.asarray(remove, dtype=np.float64)
+    for value in gone:
+        if not np.any(np.isclose(nodes, value)):
+            raise ValueError(f"{value} km is not a node")
+        if np.isclose(value, nodes[0]) or np.isclose(value, nodes[-1]):
+            raise ValueError("the first and last nodes bound the data; keep them")
+    kept = (
+        nodes[~np.any(np.isclose(nodes[:, None], gone[None, :]), axis=1)]
+        if gone.size
+        else nodes
+    )
+    extra = np.asarray(add, dtype=np.float64)
+    extra = extra[np.isfinite(extra)]
+    return np.unique(np.concatenate([kept, extra]))

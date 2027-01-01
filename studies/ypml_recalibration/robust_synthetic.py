@@ -2,13 +2,13 @@
 amplitudes.
 
 Synthetic ``log10 A`` is computed from the published model (distance
-correction, ML and station corrections) at the 7,728 Yellowstone
-observations, plus Gaussian noise. Then a fraction of the amplitudes are made
-bad: each is offset by 0.5 to 1.5 in ``log10 A``, either sign. Each data set is
-inverted as the published model was (four ML fixed, station corrections
-summing to zero, ``alpha DᵀD`` smoothing), once by least squares and once with
-the Huber misfit. The error is the root mean square difference from the true
-distance correction over the 39 nodes.
+correction, ML and station corrections) at the 7,728 Yellowstone observations,
+plus Gaussian noise. Then a fraction of the amplitudes are made bad: each is
+offset by 0.5 to 1.5 in ``log10 A``, either sign. Each data set is inverted as
+the published model was (four ML and four station corrections fixed, station
+corrections summing to zero, ``alpha DᵀD`` smoothing), once by least squares
+and once with the Huber misfit. The error is the root mean square difference
+from the true distance correction over the 39 nodes.
 
     python studies/ypml_recalibration/robust_synthetic.py [--noise 0.2]
         [--bad 0.05] [--events 0]
@@ -49,6 +49,9 @@ def problem(table: pd.DataFrame, observed: np.ndarray, model: dict) -> Problem:
     known = {e: v for e, v in model["MLi_constraints"].items() if e in events}
     fixed = np.array([events.index(e) for e in known])
     values = np.array(list(known.values()), dtype=np.float64)
+    known_sj = {k: v for k, v in model["Sj_constraints"].items() if k != "SUM"}
+    fixed_sj = np.array([stations.index(s) for s in known_sj])
+    values_sj = np.array(list(known_sj.values()), dtype=np.float64)
     return Problem(
         parameters={"logA0n": nodes.tolist(), "MLi": events, "Sj": stations},
         terms=[
@@ -61,6 +64,7 @@ def problem(table: pd.DataFrame, observed: np.ndarray, model: dict) -> Problem:
         constraints=[
             hard("Sj sum", lambda p: jnp.sum(p["Sj"])[None]),
             hard("known ML", lambda p: p["MLi"][fixed] - values),
+            hard("known Sj", lambda p: p["Sj"][fixed_sj] - values_sj),
             soft("smoothing", dtd("logA0n"), 1.0 / model["alpha"]),
         ],
     )

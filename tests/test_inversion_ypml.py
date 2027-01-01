@@ -6,10 +6,12 @@ README) is
     log10 A_ij = logA0n(R_ij) + ML_i - S_j,
 
 logA0n linear in hypocentral distance between 39 nodes, smoothed by rows
-alpha*DᵀD*logA0n (alpha = 21.886), with four ML fixed to moment-tensor Mw and
-ΣS_j = 0. Written as specmod.inversion terms and constraints, the same
-problem must give the published values to the ten decimal places they were
-stored to: a regression test on real data with a known answer.
+alpha*DᵀD*logA0n (alpha = 21.886), with four ML fixed to moment-tensor Mw,
+four station corrections fixed (MB.BUT -0.23, US.AHID -0.43, US.BOZ 0.17,
+US.BW06 -0.15) and ΣS_j = 0: the published model, YPML-model-MLi-4-Sj-5.
+Written as specmod.inversion terms and constraints, the same problem must
+give the published values to the ten decimal places they were stored to: a
+regression test on real data with a known answer.
 """
 
 from __future__ import annotations
@@ -40,12 +42,12 @@ HASHES = {
     "amplitudes.csv": (
         "3532b23e5fcd8d576e579a19f177a3fafa546d90d62b551ce10e5bd9972df30c"
     ),
-    "model.json": "64444de8cfbbf323350b5ba89e4607e9bee8c572ebfcc522d8766bcd5c0833d9",
-    "YPML-model-MLi-4-Sj-1-DIST-CORR.csv": (
-        "32645b8ced88f60acb7abf8a3942cfd401b7b52dd17ad0f44c0e9092c2d31689"
+    "model.json": "eb58a676e86f616b5aa31b18077e6ff3098400f68feeb080d575bb2ff8442fd8",
+    "YPML-model-MLi-4-Sj-5-DIST-CORR.csv": (
+        "1539caefbc0bd93dab07bd8e06640695a6ac617c3f09cd6fe6f7ca71786dd0d6"
     ),
-    "YPML-model-MLi-4-Sj-1-STA-CORR.csv": (
-        "40ecd1bc89603f70c0a7c986a0532eb24b78c8c7004ebffafe172758181a2a98"
+    "YPML-model-MLi-4-Sj-5-STA-CORR.csv": (
+        "ff28aa2df8057e035ddb99e17abf42395b17773bf224cf557c32f634387ea555"
     ),
 }
 
@@ -72,6 +74,9 @@ def inverted():  # type: ignore[no-untyped-def]
     known = model["MLi_constraints"]
     fixed = np.array([events.index(label) for label in known])
     values = np.array(list(known.values()), dtype=np.float64)
+    known_sj = {k: v for k, v in model["Sj_constraints"].items() if k != "SUM"}
+    fixed_sj = np.array([stations.index(label) for label in known_sj])
+    values_sj = np.array(list(known_sj.values()), dtype=np.float64)
 
     problem = Problem(
         parameters={"logA0n": nodes.tolist(), "MLi": events, "Sj": stations},
@@ -85,6 +90,7 @@ def inverted():  # type: ignore[no-untyped-def]
         constraints=[
             hard("Sj sum", lambda p: jnp.sum(p["Sj"])[None]),
             hard("known ML", lambda p: p["MLi"][fixed] - values),
+            hard("known Sj", lambda p: p["Sj"][fixed_sj] - values_sj),
             soft("smoothing", dtd("logA0n"), 1.0 / model["alpha"]),
         ],
     )
@@ -96,7 +102,7 @@ def test_every_distance_node_matches(inverted) -> None:  # type: ignore[no-untyp
     stored values are rounded at 1e-10.
     """
     model, solution = inverted
-    published = pd.read_csv(REFERENCE / "YPML-model-MLi-4-Sj-1-DIST-CORR.csv")
+    published = pd.read_csv(REFERENCE / "YPML-model-MLi-4-Sj-5-DIST-CORR.csv")
     assert solution.parameters["logA0n"] == pytest.approx(
         published.iloc[:, 1].to_numpy(), abs=1e-9
     )
@@ -104,9 +110,9 @@ def test_every_distance_node_matches(inverted) -> None:  # type: ignore[no-untyp
 
 
 def test_every_station_correction_matches(inverted) -> None:  # type: ignore[no-untyped-def]
-    """All 20 S_j match STA-CORR.csv within 1e-9."""
+    """All 20 S_j match STA-CORR.csv within 1e-9, the four fixed ones exactly."""
     _, solution = inverted
-    published = pd.read_csv(REFERENCE / "YPML-model-MLi-4-Sj-1-STA-CORR.csv")
+    published = pd.read_csv(REFERENCE / "YPML-model-MLi-4-Sj-5-STA-CORR.csv")
     assert solution.parameters["Sj"] == pytest.approx(
         published["Sj"].to_numpy(), abs=1e-9
     )
