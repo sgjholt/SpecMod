@@ -47,5 +47,6 @@ the normal equations under the constraints, by Lagrange multipliers.
 |---|---|
 | `3532b23e5fcd8d576e579a19f177a3fafa546d90d62b551ce10e5bd9972df30c` | `amplitudes.csv` |
 | `2e588b9c3a025065d6cc3c05c17ecb764da4a8b5fe6be7e6c789bd52bab7a21c` | `events.csv` |
-| `eb58a676e86f616b5aa31b18077e6ff3098400f68feeb080d575bb2ff8442fd8` | `events.csv` | 6,225 events before the selection: `Evid`, `EqLon`, `EqLat`, `EqDep` (km) and `Namps`, the event's number of amplitudes. Each value is the source's text, unchanged | the same columns of `catalogs/events/yellowstone.events.clean.csv` |
-| `model.json` |
+| `eb58a676e86f616b5aa31b18077e6ff3098400f68feeb080d575bb2ff8442fd8` | `model.json` |
+| `1539caefbc0bd93dab07bd8e06640695a6ac617c3f09cd6fe6f7ca71786dd0d6` | `YPML-model-MLi-4-Sj-5-DIST-CORR.csv` |
+| `ff28aa2df8057e035ddb99e17abf42395b17773bf224cf557c32f634387ea555` | `YPML-model-MLi-4-Sj-5-STA-CORR.csv` |
