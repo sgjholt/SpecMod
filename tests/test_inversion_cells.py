@@ -177,5 +177,5 @@ class TestLimitPerCell:
 
     def test_missing_coordinates_are_named(self) -> None:
         """Without the default coordinate columns, the error names them."""
-        with pytest.raises(ValueError, match="olon"):
+        with pytest.raises(ValueError, match="longitude"):
             limit_per_cell(_observations(), self.grid, 1)

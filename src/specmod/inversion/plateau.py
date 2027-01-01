@@ -13,7 +13,8 @@ Each observation is one station's plateau from one event:
 correction :func:`specmod.magnitude.station_moments` applies, and
 :math:`K_i = 4\\pi\\rho\\beta^3 R_0 / (\\Theta F)` comes from
 :class:`specmod.magnitude.MediumConstants`, or from a layered medium at each
-event's source depth.
+event's source depth. With ``spreading_by``, each group of observations (a
+phase, a region) has its own :math:`g`.
 
 The three blocks trade off: a constant added to every :math:`\\log_{10} M_0`
 and taken from every :math:`g` changes no prediction, and likewise for
@@ -26,22 +27,33 @@ from __future__ import annotations
 import math
 import warnings
 from collections.abc import Hashable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from ..magnitude import (
     LayeredMedium,
     MediumConstants,
-    _station_code,
+    _network_station,
     seismic_moment,
     source_constants,
 )
 from ..spreading import Tabulated
-from .core import Constraint, Problem, Solution, Term, hard, soft
-from .explore import distance_nodes
+from .core import (
+    Constraint,
+    Problem,
+    Solution,
+    Term,
+    TermFunction,
+    float64,
+    hard,
+    soft,
+)
+from .explore import NODES_PER_DECADE, distance_nodes
 from .solvers import Algorithm, Misfit
 from .terms import (
     codes,
@@ -54,7 +66,7 @@ from .terms import (
 )
 
 __all__ = [
-    "SMOOTHING_FACTORS",
+    "SMOOTHING_SPAN",
     "LCurve",
     "PlateauInversion",
     "bootstrap_plateau",
@@ -63,18 +75,20 @@ __all__ = [
     "pick_smoothing",
     "plateau_problem",
     "scan_smoothing",
+    "smoothing_scale",
 ]
 
 SOURCE = "source"
 SPREADING = "spreading"
 SITE = "site"
 
-#: The smoothing factors :func:`invert_plateau` scans with ``smoothing="auto"``:
-#: 20 values evenly spaced in ``log10`` from 0.01 to 5, the set the Magna
-#: inversion's L-curve was drawn over (``SMOOTHINGPARS.out``).
-SMOOTHING_FACTORS: tuple[float, ...] = tuple(
-    float(f) for f in np.geomspace(0.01, 5.0, 20)
-)
+#: The factors :func:`scan_smoothing` tries when none are given, relative to
+#: :func:`smoothing_scale`: from 0.01 to 100 times it, 25 values evenly spaced
+#: in ``log10``.
+SMOOTHING_SPAN: tuple[float, float, int] = (0.01, 100.0, 25)
+
+_SITE_LABEL = "_site"
+_SIGMA = "_sigma"
 
 
 def _log10_k(constants: MediumConstants | None) -> float:
@@ -84,6 +98,80 @@ def _log10_k(constants: MediumConstants | None) -> float:
     )
 
 
+def _site_labels(
+    frame: Any,
+    station_column: str,
+    network_column: str | None,
+    aliases: Mapping[str, str] | None,
+) -> list[str]:
+    """One site label per row: ``NET.STA`` where the network is known."""
+    if station_column in frame.columns:
+        stations = [str(s) for s in frame[station_column]]
+        if network_column is not None and network_column in frame.columns:
+            networks = [str(n) for n in frame[network_column]]
+            labels = [
+                s if s.startswith(f"{n}.") else f"{n}.{s}"
+                for n, s in zip(networks, stations, strict=True)
+            ]
+        else:
+            labels = stations
+    elif "id" in frame.columns:
+        labels = [_network_station(str(v)) for v in frame["id"]]
+    else:
+        raise ValueError(
+            f"the table has no {station_column!r} column and no 'id' to take "
+            f"station codes from"
+        )
+    if aliases:
+        labels = [str(aliases.get(label, label)) for label in labels]
+    return labels
+
+
+def _plateau_sigma(
+    frame: Any,
+    column: str | None,
+    missing: str,
+    floor: float,
+) -> Any:
+    """``frame`` with a ``_sigma`` column, or without one for equal weights."""
+    import pandas as pd  # noqa: PLC0415
+
+    if missing not in ("raise", "median", "drop", "equal"):
+        raise ValueError(
+            f"missing_sigma must be 'raise', 'median', 'drop' or 'equal', "
+            f"got {missing!r}"
+        )
+    if floor < 0:
+        raise ValueError(f"sigma_floor must be non-negative, got {floor}")
+    if column is None or column not in frame.columns or missing == "equal":
+        return frame
+    values = pd.to_numeric(frame[column], errors="coerce").to_numpy(dtype=np.float64)
+    absent = ~(np.isfinite(values) & (values > 0))
+    if absent.all():
+        warnings.warn(
+            f"no plateau has an uncertainty in {column!r} (a fit that estimates "
+            f"no covariance, such as Powell's, reports none): every plateau is "
+            f"weighted equally, and standard errors are scaled by the scatter of "
+            f"the residuals",
+            stacklevel=4,
+        )
+        return frame
+    if absent.any():
+        if missing == "raise":
+            raise ValueError(
+                f"{int(absent.sum())} of {absent.size} plateaus have no "
+                f"uncertainty in {column!r}. Pass missing_sigma='median' to give "
+                f"them the median of the others, 'drop' to leave them out, or "
+                f"'equal' to weight every plateau equally"
+            )
+        if missing == "drop":
+            frame = frame[~absent].reset_index(drop=True)
+            values = values[~absent]
+        else:
+            values = np.where(absent, np.median(values[~absent]), values)
+    return frame.assign(**{_SIGMA: np.sqrt(values**2 + floor**2)})
+
+
 def _prepared(
     table: Any,
     *,
@@ -91,16 +179,14 @@ def _prepared(
     station_column: str,
     distance_column: str,
     plateau_column: str,
+    network_column: str | None = "network",
+    station_aliases: Mapping[str, str] | None = None,
+    sigma_column: str | None = None,
+    missing_sigma: str = "raise",
+    sigma_floor: float = 0.0,
 ) -> Any:
-    """The usable rows, with a station column."""
+    """The usable rows, with a site label and, when known, each plateau's sigma."""
     frame = table.copy()
-    if station_column not in frame.columns:
-        if "id" not in frame.columns:
-            raise ValueError(
-                f"the table has no {station_column!r} column and no 'id' to take "
-                f"station codes from"
-            )
-        frame[station_column] = [_station_code(str(v)) for v in frame["id"]]
     for column in (event_column, distance_column, plateau_column):
         if column not in frame.columns:
             raise ValueError(
@@ -108,14 +194,21 @@ def _prepared(
                 f"Available: {sorted(frame.columns)}"
             )
     frame = frame[frame[plateau_column].notna() & frame[distance_column].notna()]
-    return frame.reset_index(drop=True)
+    frame = frame.reset_index(drop=True)
+    frame[_SITE_LABEL] = _site_labels(
+        frame, station_column, network_column, station_aliases
+    )
+    return _plateau_sigma(frame, sigma_column, missing_sigma, sigma_floor)
 
 
-def _check_range(distance: NDArray[np.float64], nodes: NDArray[np.float64]) -> None:
+def _check_range(
+    distance: NDArray[np.float64], nodes: NDArray[np.float64], group: str | None
+) -> None:
     outside = (distance < nodes[0]) | (distance > nodes[-1])
     if outside.any():
+        where = "" if group is None else f" of group {group!r}"
         raise ValueError(
-            f"{int(outside.sum())} observations lie outside the nodes "
+            f"{int(outside.sum())} observations{where} lie outside the nodes "
             f"({nodes[0]:.4g} to {nodes[-1]:.4g} km), from {distance.min():.4g} "
             f"to {distance.max():.4g} km; extend the nodes or drop those rows"
         )
@@ -150,23 +243,133 @@ def _event_constants(
     return np.asarray(values), labels
 
 
+def _block_name(group: str | None) -> str:
+    return SPREADING if group is None else f"{SPREADING}:{group}"
+
+
+def _spreading_blocks(problem: Problem) -> list[tuple[str, str | None]]:
+    """Each spreading block of a plateau problem, with its group."""
+    out: list[tuple[str, str | None]] = []
+    for name in problem.labels:
+        if name == SPREADING:
+            out.append((name, None))
+        elif name.startswith(f"{SPREADING}:"):
+            out.append((name, name[len(SPREADING) + 1 :]))
+    return out
+
+
+def _group_nodes(
+    distance: NDArray[np.float64],
+    group: str | None,
+    nodes_km: ArrayLike | Mapping[str, ArrayLike] | None,
+    n_nodes: int | None,
+    per_decade: float,
+) -> NDArray[np.float64]:
+    if nodes_km is None:
+        return distance_nodes(distance, n_nodes, per_decade=per_decade)
+    if isinstance(nodes_km, Mapping):
+        if group is None or group not in nodes_km:
+            raise KeyError(f"nodes_km gives no nodes for group {group!r}")
+        return np.asarray(nodes_km[group], dtype=np.float64)
+    return np.asarray(nodes_km, dtype=np.float64)
+
+
+def _row_sigma(frame: Any, weight_column: str | None) -> NDArray[np.float64] | None:
+    """Each row's sigma: the plateau's, divided by the square root of its
+    weight."""
+    sigma: NDArray[np.float64] | None = (
+        frame[_SIGMA].to_numpy(dtype=np.float64) if _SIGMA in frame.columns else None
+    )
+    if weight_column is not None:
+        weight = frame[weight_column].to_numpy(dtype=np.float64)
+        sigma = (1.0 if sigma is None else sigma) / np.sqrt(weight)
+    return sigma
+
+
+def _spreading_parts(
+    frame: Any,
+    data: dict[str, NDArray[Any]],
+    *,
+    spreading_by: str | None,
+    nodes_km: ArrayLike | Mapping[str, ArrayLike] | None,
+    n_nodes: int | None,
+    per_decade: float,
+    log_distance: bool,
+    smoothing: float,
+    operator: str,
+    coordinate: str,
+) -> tuple[dict[str, tuple[float, ...]], TermFunction, list[Constraint]]:
+    """The spreading blocks with their nodes, the term that sums them, and
+    their smoothing rows. Adds a mask column to ``data`` per group."""
+    distance = data["distance"]
+    if spreading_by is None:
+        groups: list[str | None] = [None]
+        membership = [np.ones(distance.size, dtype=bool)]
+    else:
+        if spreading_by not in frame.columns:
+            raise ValueError(f"the table has no {spreading_by!r} column to group by")
+        labels = frame[spreading_by].astype(str).to_numpy()
+        groups = [str(g) for g in sorted(set(labels))]
+        membership = [labels == g for g in groups]
+
+    blocks: dict[str, tuple[float, ...]] = {}
+    pieces: list[tuple[TermFunction, str | None]] = []
+    rows: list[Constraint] = []
+    for i, (group, inside) in enumerate(zip(groups, membership, strict=True)):
+        nodes = _group_nodes(distance[inside], group, nodes_km, n_nodes, per_decade)
+        _check_range(distance[inside], nodes, group)
+        block = _block_name(group)
+        blocks[block] = tuple(float(n) for n in nodes)
+        mask = None
+        if group is not None:
+            mask = f"in_group_{i}"
+            data[mask] = inside.astype(np.float64)
+        pieces.append((interpolated(block, nodes, "distance", log=log_distance), mask))
+        rows.extend(
+            _smoothing(
+                block,
+                group=group,
+                nodes=nodes,
+                factor=smoothing,
+                operator=operator,
+                coordinate=coordinate,
+            )
+        )
+
+    def spreading(p: Any, d: Any) -> jax.Array:
+        total = jnp.zeros(d["distance"].shape)
+        for piece, mask in pieces:
+            value = piece(p, d)
+            total = total + (value if mask is None else d[mask] * value)
+        return total
+
+    return blocks, spreading, rows
+
+
 def plateau_problem(
     table: Any,
     *,
     known_mw: Mapping[Hashable, float],
-    nodes_km: ArrayLike | None = None,
-    n_nodes: int = 18,
+    smoothing: float,
+    nodes_km: ArrayLike | Mapping[str, ArrayLike] | None = None,
+    n_nodes: int | None = None,
+    nodes_per_decade: float = NODES_PER_DECADE,
     known_mw_sigma: float | None = None,
     event_column: str = "event",
     station_column: str = "station",
+    network_column: str | None = "network",
+    station_aliases: Mapping[str, str] | None = None,
     distance_column: str = "rhyp",
     plateau_column: str = "llpsp",
+    sigma_column: str | None = None,
+    missing_sigma: Literal["raise", "median", "drop", "equal"] = "raise",
+    sigma_floor: float = 0.0,
+    spreading_by: str | None = None,
     constants: MediumConstants | None = None,
     medium: LayeredMedium | None = None,
     depth_column: str = "depth_km",
     interpolation: Literal["log_distance", "distance"] = "log_distance",
-    smoothing: float = 1.35,
-    smoothing_operator: Literal["dtd", "differences"] = "dtd",
+    smoothing_operator: Literal["dtd", "differences", "curvature"] = "dtd",
     smoothing_coordinate: Literal["index", "log_distance"] = "index",
     site_sum_sigma: float | None = None,
     weight_column: str | None = None,
@@ -177,29 +380,30 @@ def plateau_problem(
     rows it uses.
 
     Blocks are ``"source"`` (:math:`\\log_{10} M_0` per event),
-    ``"spreading"`` (:math:`\\log_{10} G` per node) and ``"site"``
-    (:math:`S_j` per station). Data columns are ``"event"`` and ``"station"``
-    (integer codes), ``"distance"`` (km) and ``"log10_k"``. ``terms`` and
-    ``constraints`` are added to the built-in ones. The keywords are described
-    in the guide's table.
+    ``"spreading"`` (:math:`\\log_{10} G` per node; ``"spreading:<group>"``
+    per group with ``spreading_by``) and ``"site"`` (:math:`S_j` per site
+    label). Data columns are ``"event"`` and ``"station"`` (integer codes),
+    ``"distance"`` (km) and ``"log10_k"``. ``terms`` and ``constraints`` are
+    added to the built-in ones. The keywords are described in the guide's
+    table.
     """
+    if interpolation not in ("log_distance", "distance"):
+        raise ValueError(f"unknown interpolation {interpolation!r}")
     frame = _prepared(
         table,
         event_column=event_column,
         station_column=station_column,
         distance_column=distance_column,
         plateau_column=plateau_column,
+        network_column=network_column,
+        station_aliases=station_aliases,
+        sigma_column=sigma_column,
+        missing_sigma=missing_sigma,
+        sigma_floor=sigma_floor,
     )
     distance = frame[distance_column].to_numpy(dtype=np.float64)
-    nodes = (
-        distance_nodes(distance, n_nodes)
-        if nodes_km is None
-        else np.asarray(nodes_km, dtype=np.float64)
-    )
-    _check_range(distance, nodes)
-
     event_code, events = codes(frame[event_column])
-    station_code, stations = codes(frame[station_column])
+    station_code, stations = codes(frame[_SITE_LABEL])
     position = {label: i for i, label in enumerate(events)}
     missing = [label for label in known_mw if label not in position]
     if missing:
@@ -213,18 +417,30 @@ def plateau_problem(
         medium=medium,
         depth_column=depth_column,
     )
-    data = {
+    data: dict[str, NDArray[Any]] = {
         "event": event_code,
         "station": station_code,
         "distance": distance,
         "log10_k": log10_k[event_code],
     }
-    log_distance = interpolation == "log_distance"
-    if interpolation not in ("log_distance", "distance"):
-        raise ValueError(f"unknown interpolation {interpolation!r}")
+    curves, spreading, smoothing_rows = _spreading_parts(
+        frame,
+        data,
+        spreading_by=spreading_by,
+        nodes_km=nodes_km,
+        n_nodes=n_nodes,
+        per_decade=nodes_per_decade,
+        log_distance=interpolation == "log_distance",
+        smoothing=smoothing,
+        operator=smoothing_operator,
+        coordinate=smoothing_coordinate,
+    )
+    parameters: dict[str, Sequence[Hashable]] = {SOURCE: events, **curves}
+    parameters[SITE] = stations
+
     built = [
         Term("source", lambda p, d: p[SOURCE][d["event"]] - d["log10_k"]),
-        Term("spreading", interpolated(SPREADING, nodes, "distance", log=log_distance)),
+        Term("spreading", spreading),
         Term("site", indexed(SITE, "station")),
     ]
 
@@ -238,24 +454,16 @@ def plateau_problem(
         hard("site sum", sum_to_zero(SITE))
         if site_sum_sigma is None
         else soft("site sum", sum_to_zero(SITE), site_sum_sigma),
+        *smoothing_rows,
     ]
-    limits.extend(
-        _smoothing(nodes, smoothing, smoothing_operator, smoothing_coordinate)
-    )
 
     start = float(np.mean(log10_m0)) if log10_m0 else 0.0
     problem = Problem(
-        parameters={
-            SOURCE: events,
-            SPREADING: tuple(float(n) for n in nodes),
-            SITE: stations,
-        },
+        parameters=parameters,
         terms=[*built, *terms],
         data=data,
         observed=frame[plateau_column].to_numpy(dtype=np.float64),
-        sigma=None
-        if weight_column is None
-        else 1.0 / np.sqrt(frame[weight_column].to_numpy(dtype=np.float64)),
+        sigma=_row_sigma(frame, weight_column),
         constraints=[*limits, *constraints],
         initial={SOURCE: start},
     )
@@ -263,39 +471,89 @@ def plateau_problem(
 
 
 def _smoothing(
+    block: str,
+    *,
+    group: str | None,
     nodes: NDArray[np.float64],
     factor: float,
     operator: str,
     coordinate: str,
 ) -> list[Constraint]:
-    """The soft rows that smooth :math:`g`, weighted by ``factor``."""
+    """The soft rows that smooth one spreading block, weighted by ``factor``."""
     if factor < 0:
         raise ValueError(f"smoothing must be non-negative, got {factor}")
+    if coordinate not in ("index", "log_distance"):
+        raise ValueError(f"unknown smoothing coordinate {coordinate!r}")
+    if operator not in ("dtd", "differences", "curvature"):
+        raise ValueError(f"unknown smoothing operator {operator!r}")
     if factor == 0:
         return []
-    if operator == "dtd":
-        return [soft("roughness", dtd(SPREADING), 1.0 / factor)]
-    if operator != "differences":
-        raise ValueError(f"unknown smoothing operator {operator!r}")
     axis = None if coordinate == "index" else np.log10(nodes)
+    suffix = "" if group is None else f" ({group})"
+    if operator == "dtd":
+        return [soft(f"roughness{suffix}", dtd(block, axis), 1.0 / factor)]
+    if operator == "curvature":
+        return [soft(f"roughness{suffix}", roughness(block, 2, axis), 1.0 / factor)]
     return [
-        soft(f"roughness {order}", roughness(SPREADING, order, axis), 1.0 / factor)
+        soft(
+            f"roughness {order}{suffix}",
+            roughness(block, order, axis),
+            1.0 / factor,
+        )
         for order in (1, 2)
     ]
+
+
+def _scale(problem: Problem) -> float:
+    """The smoothing factor at which the roughness rows weigh as much as the
+    data rows on :math:`g`: ``sqrt(|J_g|² / |R|²)``, Frobenius norms."""
+    rough = [c for c in problem.constraints if c.name.startswith("roughness")]
+    if not rough:
+        raise ValueError("the problem has no smoothing rows to scale")
+    _, jacobian, _, _, _ = problem._linearise(problem.initial)
+    rows = problem.observed.size
+    data = 0.0
+    for block, _ in _spreading_blocks(problem):
+        lo, hi = problem._block(block)
+        data += float(np.sum(jacobian[:rows, lo:hi] ** 2))
+    with float64():
+        operator = jax.jacfwd(problem._constraint_fn(rough))(
+            jnp.asarray(problem.initial)
+        )
+    # Built at factor 1, so each row is divided by sigma = 1.
+    penalty = float(np.sum(np.asarray(operator) ** 2))
+    return math.sqrt(data / penalty)
+
+
+def smoothing_scale(table: Any, **options: Any) -> float:
+    """The smoothing factor at which the roughness rows and the data weigh
+    equally on :math:`g`.
+
+    It is ``sqrt(|J_g|² / |R|²)``: ``J_g`` the weighted data rows' derivatives
+    with respect to :math:`g`, ``R`` the roughness rows at factor 1. It grows
+    with the number of observations and shrinks with their sigma, and it
+    changes with the smoothing operator and coordinate, so a factor relative
+    to it carries from one data set to another where an absolute factor does
+    not. The options are :func:`plateau_problem`'s keywords.
+    """
+    problem, _ = plateau_problem(table, **{**options, "smoothing": 1.0})
+    return _scale(problem)
 
 
 @dataclass(frozen=True)
 class LCurve:
     """Misfit against roughness over a set of smoothing factors, and the pick.
 
-    ``table`` has ``smoothing``, ``mse`` (mean square data residual),
-    ``misfit`` (its square root) and ``roughness`` (the norm of the second
-    differences of :math:`g` between neighbouring nodes). ``pick`` is the
-    factor :func:`pick_smoothing` chose.
+    ``table`` has ``smoothing``, ``relative`` (the factor over ``scale``),
+    ``mse`` (mean square data residual), ``misfit`` (its square root) and
+    ``roughness`` (the norm of the second differences of :math:`g` between
+    neighbouring nodes, over every group). ``pick`` is the factor
+    :func:`pick_smoothing` chose; ``scale`` is :func:`smoothing_scale`.
     """
 
     table: Any
     pick: float
+    scale: float = field(default=float("nan"))
 
     def plot(self, ax: Any = None, *, chosen: float | None = None) -> Any:
         """The curve on log axes, with the pick and, if given, ``chosen``
@@ -358,14 +616,16 @@ def pick_smoothing(table: Any) -> float:
 class PlateauInversion:
     """The solved blocks as tables, and the :class:`Solution` behind them.
 
-    ``spreading`` has ``distance_km``, ``log10_g`` and ``stderr``; ``sites``
-    has ``station``, ``correction``, ``stderr`` and ``n`` (observations);
-    ``events`` has ``event``, ``log10_m0``, ``mw``, ``stderr`` (of
-    ``log10_m0``), ``n`` and ``medium`` (where its :math:`K` came from).
-    ``smoothing`` is the factor used; ``l_curve`` is the scan it was picked
-    from, or ``None`` when it was given. ``observations`` has one row per
-    observation used: ``event``, ``station``, ``distance_km`` and
-    ``residual`` (observed minus predicted :math:`\\log_{10}\\Omega`).
+    ``spreading`` has ``distance_km``, ``log10_g`` and ``stderr``, and
+    ``group`` with ``spreading_by``; ``sites`` has ``station`` (the site
+    label, ``NET.STA`` where the network is known), ``correction``,
+    ``stderr`` and ``n`` (observations); ``events`` has ``event``,
+    ``log10_m0``, ``mw``, ``stderr`` (of ``log10_m0``), ``mw_stderr``, ``n``
+    and ``medium`` (where its :math:`K` came from). ``smoothing`` is the factor
+    used; ``l_curve`` is the scan it was picked from, or ``None`` when it was
+    given. ``observations`` has one row per observation used: ``event``,
+    ``station``, ``distance_km``, ``residual`` (observed minus predicted
+    :math:`\\log_{10}\\Omega`), ``sigma``, and ``group`` with ``spreading_by``.
     """
 
     spreading: Any
@@ -377,18 +637,41 @@ class PlateauInversion:
     l_curve: LCurve | None = None
     observations: Any = None
 
-    def spreading_model(self) -> Tabulated:
+    @property
+    def groups(self) -> tuple[str, ...]:
+        """The ``spreading_by`` groups, or ``()`` for one :math:`g`."""
+        if "group" not in self.spreading.columns:
+            return ()
+        return tuple(dict.fromkeys(str(g) for g in self.spreading["group"]))
+
+    def _curve(self, group: str | None) -> Any:
+        if not self.groups:
+            if group is not None:
+                raise ValueError("this inversion has one G(R); pass no group")
+            return self.spreading
+        if group is None:
+            raise ValueError(
+                f"this inversion has one G(R) per group; pass one of {self.groups}"
+            )
+        rows = self.spreading[self.spreading["group"] == str(group)]
+        if rows.empty:
+            raise KeyError(f"no group {group!r}; groups are {self.groups}")
+        return rows
+
+    def spreading_model(self, group: str | None = None) -> Tabulated:
         """:math:`G(R)` for :func:`specmod.magnitude.station_moments`,
-        interpolated as it was inverted."""
+        interpolated as it was inverted; ``group`` picks one with
+        ``spreading_by``."""
+        curve = self._curve(group)
         return Tabulated.from_log10(
-            self.spreading["distance_km"].tolist(),
-            self.spreading["log10_g"].tolist(),
-            name="plateau_inversion",
+            curve["distance_km"].tolist(),
+            curve["log10_g"].tolist(),
+            name="plateau_inversion" if group is None else f"plateau_inversion:{group}",
             interpolation=self.interpolation,
         )
 
     def station_corrections(self) -> dict[str, float]:
-        """:math:`S_j` by station code, for ``station_corrections=``."""
+        """:math:`S_j` by site label, for ``station_corrections=``."""
         return {
             str(s): float(c)
             for s, c in zip(
@@ -397,23 +680,35 @@ class PlateauInversion:
         }
 
 
-def _second_difference_norm(values: NDArray[np.float64]) -> float:
-    return float(np.linalg.norm(np.diff(values, 2)))
+def _second_difference_norm(solution: Solution, problem: Problem) -> float:
+    total = 0.0
+    for block, _ in _spreading_blocks(problem):
+        total += float(np.sum(np.diff(solution.parameters[block], 2) ** 2))
+    return math.sqrt(total)
 
 
 def scan_smoothing(
     table: Any,
-    factors: Sequence[float] = SMOOTHING_FACTORS,
+    factors: Sequence[float] | None = None,
     *,
     misfit: Misfit | str = "least_squares",
     algorithm: Algorithm | str = "direct",
     **options: Any,
 ) -> LCurve:
-    """Solve once per smoothing factor and pick one. ``misfit`` and
+    """Solve once per smoothing factor and pick one.
+
+    ``factors`` defaults to :data:`SMOOTHING_SPAN` times
+    :func:`smoothing_scale`, so the range follows the data: their number,
+    their sigma, the nodes and the smoothing operator. ``misfit`` and
     ``algorithm`` go to :meth:`~specmod.inversion.Problem.solve`; the other
-    options are :func:`plateau_problem`'s keywords."""
+    options are :func:`plateau_problem`'s keywords.
+    """
     import pandas as pd  # noqa: PLC0415
 
+    scale = smoothing_scale(table, **options)
+    if factors is None:
+        low, high, count = SMOOTHING_SPAN
+        factors = tuple(float(f) for f in scale * np.geomspace(low, high, count))
     rows = []
     for factor in sorted(float(f) for f in factors):
         problem, _ = plateau_problem(table, **{**options, "smoothing": factor})
@@ -422,9 +717,10 @@ def scan_smoothing(
         rows.append(
             {
                 "smoothing": factor,
+                "relative": factor / scale,
                 "mse": mse,
                 "misfit": math.sqrt(mse),
-                "roughness": _second_difference_norm(solution.parameters[SPREADING]),
+                "roughness": _second_difference_norm(solution, problem),
             }
         )
     curve = pd.DataFrame(rows)
@@ -436,28 +732,30 @@ def scan_smoothing(
             f"widen them or choose a factor by eye",
             stacklevel=2,
         )
-    return LCurve(table=curve, pick=pick)
+    return LCurve(table=curve, pick=pick, scale=scale)
 
 
 def invert_plateau(
     table: Any,
     *,
     smoothing: float | Literal["auto"] = "auto",
-    smoothing_factors: Sequence[float] = SMOOTHING_FACTORS,
+    smoothing_factors: Sequence[float] | None = None,
     misfit: Misfit | str = "least_squares",
     algorithm: Algorithm | str = "direct",
     **options: Any,
 ) -> PlateauInversion:
     """Solve :func:`plateau_problem` for ``table``.
 
-    ``smoothing="auto"`` scans ``smoothing_factors`` and takes
-    :func:`pick_smoothing`'s choice; a number sets the factor. ``misfit`` and
-    ``algorithm`` go to :meth:`~specmod.inversion.Problem.solve`. The other
-    options are :func:`plateau_problem`'s keywords.
+    ``smoothing="auto"`` scans ``smoothing_factors`` (by default a range set
+    from the data: :func:`scan_smoothing`) and takes :func:`pick_smoothing`'s
+    choice; a number sets the factor. ``misfit`` and ``algorithm`` go to
+    :meth:`~specmod.inversion.Problem.solve`. The other options are
+    :func:`plateau_problem`'s keywords.
 
     Raises :class:`~specmod.inversion.UnderdeterminedError`, naming what is
     free, when the events of known Mw and the site constraint do not fix every
-    level, for instance when the stations fall into groups that share no event.
+    level, for instance when the stations fall into groups that share no
+    event, or a ``spreading_by`` group has no event tying it to the others.
     """
     import pandas as pd  # noqa: PLC0415
 
@@ -473,9 +771,8 @@ def invert_plateau(
     problem, frame = plateau_problem(table, **{**options, "smoothing": factor})
     solution = problem.solve(misfit, algorithm)
     event_column = options.get("event_column", "event")
-    station_column = options.get("station_column", "station")
     per_event = frame.groupby(event_column).size()
-    per_station = frame.groupby(station_column).size()
+    per_station = frame.groupby(_SITE_LABEL).size()
     _, medium_labels = _event_constants(
         frame,
         problem.labels[SOURCE],
@@ -485,13 +782,19 @@ def invert_plateau(
         depth_column=options.get("depth_column", "depth_km"),
     )
 
-    spreading = pd.DataFrame(
-        {
-            "distance_km": problem.labels[SPREADING],
-            "log10_g": solution.parameters[SPREADING],
-            "stderr": solution.stderr[SPREADING],
-        }
-    )
+    curves = []
+    for block, group in _spreading_blocks(problem):
+        part = pd.DataFrame(
+            {
+                "distance_km": problem.labels[block],
+                "log10_g": solution.parameters[block],
+                "stderr": solution.stderr[block],
+            }
+        )
+        if group is not None:
+            part.insert(0, "group", group)
+        curves.append(part)
+    spreading = pd.concat(curves, ignore_index=True)
     sites = pd.DataFrame(
         {
             "station": problem.labels[SITE],
@@ -507,10 +810,25 @@ def invert_plateau(
             "log10_m0": log10_m0,
             "mw": (2.0 / 3.0) * (log10_m0 - 9.1),
             "stderr": solution.stderr[SOURCE],
+            "mw_stderr": (2.0 / 3.0) * solution.stderr[SOURCE],
             "n": [int(per_event[e]) for e in problem.labels[SOURCE]],
             "medium": medium_labels,
         }
     )
+    observations = pd.DataFrame(
+        {
+            "event": frame[event_column].to_numpy(),
+            "station": frame[_SITE_LABEL].to_numpy(),
+            "distance_km": frame[options.get("distance_column", "rhyp")].to_numpy(
+                dtype=np.float64
+            ),
+            "residual": solution.residuals,
+            "sigma": problem.sigma,
+        }
+    )
+    spreading_by = options.get("spreading_by")
+    if spreading_by is not None:
+        observations["group"] = frame[spreading_by].astype(str).to_numpy()
     return PlateauInversion(
         spreading=spreading,
         sites=sites,
@@ -519,52 +837,23 @@ def invert_plateau(
         smoothing=factor,
         interpolation=options.get("interpolation", "log_distance"),
         l_curve=curve,
-        observations=pd.DataFrame(
-            {
-                "event": frame[event_column].to_numpy(),
-                "station": frame[station_column].to_numpy(),
-                "distance_km": frame[options.get("distance_column", "rhyp")].to_numpy(
-                    dtype=np.float64
-                ),
-                "residual": solution.residuals,
-            }
-        ),
+        observations=observations,
     )
 
 
-def node_diagnostics(
-    result: PlateauInversion,
+def _node_tables(
+    nodes: NDArray[np.float64],
+    g: NDArray[np.float64],
+    err: NDArray[np.float64],
+    x: NDArray[np.float64],
+    r: NDArray[np.float64],
     *,
-    min_observations: int = 20,
-    threshold: float = 3.0,
-) -> tuple[Any, Any]:
-    """Where the nodes could be refined or thinned. The modeller decides.
-
-    Returns two tables. ``intervals``, one row per interval between nodes:
-    ``low_km``, ``high_km``, ``observations``, and ``bend`` with ``bend_t``,
-    the size and t-value of the residuals' bump between the two nodes
-    (``c`` in ``residual = a + b t + c t (1 - t)``, ``t`` the position across
-    the interval in the interpolation coordinate). A curve bending between
-    nodes leaves such a bump, which straight-line interpolation cannot fit.
-    ``split_km`` is the interval's middle where ``|bend_t| > threshold`` with
-    at least ``min_observations``, and ``nan`` elsewhere.
-
-    ``nodes``, one row per node: ``distance_km``, ``off_line`` (the node's
-    value minus the line through its two neighbours) and ``off_line_z`` (that
-    over the node's standard error). ``removable`` marks interior nodes with
-    ``|off_line_z| < 1``: dropping one changes the curve by less than its
-    error there.
-    """
-    import pandas as pd  # noqa: PLC0415
-
-    nodes = result.spreading["distance_km"].to_numpy(dtype=np.float64)
-    log_axis = result.interpolation == "log_distance"
+    log_axis: bool,
+    min_observations: int,
+    threshold: float,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     axis = np.log10(nodes) if log_axis else nodes
-    obs = result.observations
-    x = obs["distance_km"].to_numpy(dtype=np.float64)
     x = np.log10(x) if log_axis else x
-    r = obs["residual"].to_numpy(dtype=np.float64)
-
     rows = []
     for i in range(nodes.size - 1):
         inside = (x >= axis[i]) & (x <= axis[i + 1])
@@ -600,25 +889,74 @@ def node_diagnostics(
                 "split_km": split,
             }
         )
-    intervals = pd.DataFrame(rows)
-
-    g = result.spreading["log10_g"].to_numpy(dtype=np.float64)
-    err = result.spreading["stderr"].to_numpy(dtype=np.float64)
     off = np.full(nodes.size, np.nan)
     for i in range(1, nodes.size - 1):
         line = np.interp(axis[i], [axis[i - 1], axis[i + 1]], [g[i - 1], g[i + 1]])
         off[i] = g[i] - line
     with np.errstate(invalid="ignore", divide="ignore"):
         z = off / err
-    node_table = pd.DataFrame(
-        {
-            "distance_km": nodes,
-            "off_line": off,
-            "off_line_z": z,
-            "removable": np.abs(z) < 1.0,
-        }
+    node_columns = {
+        "distance_km": nodes,
+        "off_line": off,
+        "off_line_z": z,
+        "removable": np.abs(z) < 1.0,
+    }
+    return rows, node_columns
+
+
+def node_diagnostics(
+    result: PlateauInversion,
+    *,
+    min_observations: int = 20,
+    threshold: float = 3.0,
+) -> tuple[Any, Any]:
+    """Where the nodes could be refined or thinned. The modeller decides.
+
+    Returns two tables. ``intervals``, one row per interval between nodes:
+    ``low_km``, ``high_km``, ``observations``, and ``bend`` with ``bend_t``,
+    the size and t-value of the residuals' bump between the two nodes
+    (``c`` in ``residual = a + b t + c t (1 - t)``, ``t`` the position across
+    the interval in the interpolation coordinate). A curve bending between
+    nodes leaves such a bump, which straight-line interpolation cannot fit.
+    ``split_km`` is the interval's middle where ``|bend_t| > threshold`` with
+    at least ``min_observations``, and ``nan`` elsewhere.
+
+    ``nodes``, one row per node: ``distance_km``, ``off_line`` (the node's
+    value minus the line through its two neighbours) and ``off_line_z`` (that
+    over the node's standard error). ``removable`` marks interior nodes with
+    ``|off_line_z| < 1``: dropping one changes the curve by less than its
+    error there. With ``spreading_by``, both tables have a ``group`` column
+    and each group is read from its own observations.
+    """
+    import pandas as pd  # noqa: PLC0415
+
+    log_axis = result.interpolation == "log_distance"
+    obs = result.observations
+    intervals, nodes = [], []
+    for group in result.groups or (None,):
+        curve = result._curve(group)
+        rows = obs if group is None else obs[obs["group"] == group]
+        found, columns = _node_tables(
+            curve["distance_km"].to_numpy(dtype=np.float64),
+            curve["log10_g"].to_numpy(dtype=np.float64),
+            curve["stderr"].to_numpy(dtype=np.float64),
+            rows["distance_km"].to_numpy(dtype=np.float64),
+            rows["residual"].to_numpy(dtype=np.float64),
+            log_axis=log_axis,
+            min_observations=min_observations,
+            threshold=threshold,
+        )
+        interval_table = pd.DataFrame(found)
+        node_table = pd.DataFrame(columns)
+        if group is not None:
+            interval_table.insert(0, "group", group)
+            node_table.insert(0, "group", group)
+        intervals.append(interval_table)
+        nodes.append(node_table)
+    return (
+        pd.concat(intervals, ignore_index=True),
+        pd.concat(nodes, ignore_index=True),
     )
-    return intervals, node_table
 
 
 def bootstrap_plateau(
@@ -638,7 +976,7 @@ def bootstrap_plateau(
     in every draw, their own observations drawn again. ``smoothing="auto"``
     is picked once, on all the data, and held for every draw. Returns a
     :class:`~specmod.inversion.bootstrap.Bootstrap` with blocks ``"source"``,
-    ``"spreading"`` and ``"site"``.
+    ``"spreading"`` (one per group with ``spreading_by``) and ``"site"``.
 
     A draw is solved as weights on the original observations, each weight
     the number of times that observation was drawn, so every draw has the
@@ -649,56 +987,64 @@ def bootstrap_plateau(
     from .bootstrap import Bootstrap, multiplicities  # noqa: PLC0415
 
     smoothing = options.pop("smoothing", "auto")
-    factors = options.pop("smoothing_factors", SMOOTHING_FACTORS)
+    factors = options.pop("smoothing_factors", None)
     if smoothing == "auto":
         smoothing = scan_smoothing(
             table, factors, misfit=misfit, algorithm=algorithm, **options
         ).pick
     event_column = options.get("event_column", "event")
-    station_column = options.get("station_column", "station")
     frame = _prepared(
         table,
         event_column=event_column,
-        station_column=station_column,
+        station_column=options.get("station_column", "station"),
         distance_column=options.get("distance_column", "rhyp"),
         plateau_column=options.get("plateau_column", "llpsp"),
+        network_column=options.get("network_column", "network"),
+        station_aliases=options.get("station_aliases"),
     )
     known = list(options.get("known_mw", {}))
     rng = np.random.default_rng(seed)
     collected: dict[str, dict[Hashable, list[float]]] = {}
     failed = 0
-    for _ in range(draws):
-        counts = multiplicities(
-            frame,
-            rng,
-            groups=event_column if resample == "event" else None,
-            always=known if resample == "event" else (),
-        )
-        weighted = frame.assign(_bootstrap_weight=np.where(counts > 0, counts, 1e-8))
-        problem, used = plateau_problem(
-            weighted,
-            **{
-                **options,
-                "smoothing": float(smoothing),
-                "weight_column": "_bootstrap_weight",
-            },
-        )
-        try:
-            solution = problem.solve(misfit, algorithm)
-        except (ValueError, KeyError):
-            failed += 1
-            continue
-        drawn = used["_bootstrap_weight"] >= 1.0
-        present = {
-            SOURCE: set(used.loc[drawn, event_column]),
-            SITE: set(used.loc[drawn, station_column]),
-        }
-        for block, labels in solution.labels.items():
-            store = collected.setdefault(block, {})
-            for label, value in zip(labels, solution.parameters[block], strict=True):
-                if block in present and label not in present[block]:
-                    continue
-                store.setdefault(label, []).append(float(value))
+    with warnings.catch_warnings():
+        # A missing-uncertainty warning, if any, was given by the scan above.
+        warnings.simplefilter("ignore", UserWarning)
+        for _ in range(draws):
+            counts = multiplicities(
+                frame,
+                rng,
+                groups=event_column if resample == "event" else None,
+                always=known if resample == "event" else (),
+            )
+            weighted = frame.assign(
+                _bootstrap_weight=np.where(counts > 0, counts, 1e-8)
+            ).drop(columns=[_SITE_LABEL])
+            problem, used = plateau_problem(
+                weighted,
+                **{
+                    **options,
+                    "smoothing": float(smoothing),
+                    "weight_column": "_bootstrap_weight",
+                },
+            )
+            try:
+                solution = problem.solve(misfit, algorithm)
+            except (ValueError, KeyError):
+                failed += 1
+                continue
+            drawn = used["_bootstrap_weight"] >= 1.0
+            present = {
+                SOURCE: set(used.loc[drawn, event_column]),
+                SITE: set(used.loc[drawn, _SITE_LABEL]),
+            }
+            for block, labels in solution.labels.items():
+                store = collected.setdefault(block, {})
+                for label, value in zip(
+                    labels, solution.parameters[block], strict=True
+                ):
+                    if block in present and label not in present[block]:
+                        continue
+                    store.setdefault(label, []).append(float(value))
     values = {
         block: {label: np.asarray(v) for label, v in store.items()}
         for block, store in collected.items()

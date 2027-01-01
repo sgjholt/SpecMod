@@ -534,16 +534,19 @@ class TestPlateauOptions:
     """Inputs and options of plateau_problem."""
 
     def test_station_codes_come_from_ids(self) -> None:
-        """Without a station column the codes come from ``NET.STA.LOC.CHA`` ids, as in a
-        fit table.
+        """Without a station column the site labels come from ``NET.STA.LOC.CHA``
+        ids, as in a fit table, and keep the network: ``UU.STA``.
         """
         table, mw, *_ = _synthetic(n_events=40, seed=2)
-        expected = tuple(sorted(set(table["station"])))
+        expected = tuple(sorted("UU." + s for s in set(table["station"])))
         table = table.assign(id="UU." + table["station"] + "..HHT").drop(
             columns="station"
         )
         problem, _ = plateau_problem(
-            table, nodes_km=_published()[0], known_mw={"ev000": float(mw[0])}
+            table,
+            nodes_km=_published()[0],
+            known_mw={"ev000": float(mw[0])},
+            smoothing=1.0,
         )
         assert problem.labels["site"] == expected
 
@@ -553,7 +556,7 @@ class TestPlateauOptions:
         """
         table, mw, *_ = _synthetic(n_events=40, seed=2)
         problem, _ = plateau_problem(
-            table, known_mw={"ev000": float(mw[0])}, n_nodes=12
+            table, known_mw={"ev000": float(mw[0])}, n_nodes=12, smoothing=1.0
         )
         nodes = np.asarray(problem.labels["spreading"])
         assert nodes.size == 12
@@ -569,13 +572,17 @@ class TestPlateauOptions:
         """
         table, *_ = _synthetic(n_events=20, seed=5)
         with pytest.raises(ValueError, match="outside the nodes"):
-            plateau_problem(table, nodes_km=[2.0, 100.0], known_mw={"ev000": 3.0})
+            plateau_problem(
+                table, nodes_km=[2.0, 100.0], known_mw={"ev000": 3.0}, smoothing=1.0
+            )
 
     def test_an_unknown_event_is_refused(self) -> None:
         """A known Mw for an event with no observations raises, naming it."""
         table, *_ = _synthetic(n_events=20, seed=5)
         with pytest.raises(KeyError, match="nope"):
-            plateau_problem(table, nodes_km=_published()[0], known_mw={"nope": 3.0})
+            plateau_problem(
+                table, nodes_km=_published()[0], known_mw={"nope": 3.0}, smoothing=1.0
+            )
 
     def test_interpolation_in_distance_reads_back_the_same_way(self) -> None:
         """Inverted with g linear in R, the returned spreading model interpolates
@@ -655,6 +662,7 @@ class TestSourceMedium:
                 nodes_km=_published()[0],
                 known_mw={"ev000": float(mw[0])},
                 medium=medium,
+                smoothing=1.0,
             )
 
 

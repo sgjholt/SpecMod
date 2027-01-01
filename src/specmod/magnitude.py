@@ -372,9 +372,12 @@ def station_moments(
     stage or a flatfile read from disk all work. Returns a copy with ``m0`` and
     ``mw`` appended; the input is not modified.
 
-    ``station_corrections`` maps a station code to a correction ``S`` in
+    ``station_corrections`` maps a station to a correction ``S`` in
     ``log10`` units, which divides each ``M0``: ``log10 M0`` falls by ``S``.
-    A key naming two co-sited stations, ``"COY/UT01"``, applies to both. A
+    A key is ``"NET.STA"`` or the station code alone; a trace takes its
+    ``NET.STA`` key where there is one, so two networks' stations of the same
+    code can differ. A key naming two co-sited stations, ``"COY/UT01"``,
+    applies to both. A
     station the mapping lacks gets no ``M0``, since an uncorrected value in a
     corrected set is not comparable. The ``station_correction`` column holds
     what was applied.
@@ -401,8 +404,7 @@ def station_moments(
         )
     if station_corrections is not None:
         lookup = _station_lookup(station_corrections)
-        stations = [_station_code(str(i)) for i in out["id"]]
-        applied = np.array([lookup.get(code, np.nan) for code in stations])
+        applied = np.array([_correction_for(lookup, str(i)) for i in out["id"]])
         m0 = m0 / np.power(10.0, applied)
         out["station_correction"] = applied
     out["m0"] = m0
@@ -542,6 +544,22 @@ def _station_code(id: str) -> str:
     """``"STA"`` from ``"NET.STA.LOC.CHA"``; a bare code is returned as it is."""
     parts = id.split(".")
     return parts[1] if len(parts) >= 2 else id
+
+
+def _network_station(id: str) -> str:
+    """``"NET.STA"`` from ``"NET.STA.LOC.CHA"``; a bare code is returned as it
+    is."""
+    parts = id.split(".")
+    return f"{parts[0]}.{parts[1]}" if len(parts) >= 2 else id
+
+
+def _correction_for(lookup: Mapping[str, float], id: str) -> float:
+    """The correction for trace ``id``: by ``NET.STA`` first, then by the
+    station code alone."""
+    for key in (_network_station(id), _station_code(id)):
+        if key in lookup:
+            return lookup[key]
+    return float("nan")
 
 
 def _station_lookup(corrections: Mapping[str, float]) -> dict[str, float]:

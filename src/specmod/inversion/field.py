@@ -19,10 +19,13 @@ layouts on common points. :func:`field_table` returns a field with its
 longitudes, latitudes and the projection's CRS.
 
 Positions are east, north and depth in km from a
-:class:`~specmod.inversion.geo.Projection`. A straight path in the projection
-stands for the geodesic between source and station; in the default
-azimuthal equidistant projection the two differ in length by well under a
-km over a few hundred km.
+:class:`~specmod.inversion.geo.Projection`. :func:`path_lengths` takes
+straight paths in the projection, which stray from the geodesic with
+distance (up to 0.2 km within 400 km of the centre of an azimuthal
+equidistant projection, 3 km within 1,000 km, 24 km within 2,000 km).
+:func:`geodesic_paths` samples each path on the WGS84 ellipsoid instead, along
+the geodesic or, in 3D, along the straight chord through the Earth, and
+projects the samples; :meth:`Paths.lengths` counts them in cells.
 """
 
 from __future__ import annotations
@@ -43,8 +46,10 @@ from .geo import Projection
 
 __all__ = [
     "Covariance",
+    "Paths",
     "covariance_prior",
     "field_table",
+    "geodesic_paths",
     "krige",
     "mean_field",
     "path_integral",
@@ -95,6 +100,166 @@ def path_lengths(
         (length / pieces)[path][inside],
     )
     return out
+
+
+@dataclass(frozen=True)
+class Paths:
+    """Paths cut into pieces: each piece's midpoint in a layout's coordinates,
+    its true length in km, and the path it belongs to.
+
+    From :func:`geodesic_paths`. ``midpoints`` has one row per piece (east,
+    north and, in 3D, depth, km); ``length_km`` and ``path`` one value per
+    piece; ``n_paths`` the number of paths.
+    """
+
+    midpoints: NDArray[np.float64]
+    length_km: NDArray[np.float64]
+    path: NDArray[np.int64]
+    n_paths: int
+
+    def lengths(self, layout: CellLayout, n_cells: int) -> NDArray[np.float64]:
+        """Length of each path in each cell, one row per path: each piece
+        counted in the cell of its midpoint, pieces outside the layout not
+        counted. The same matrix as :func:`path_lengths`, from true
+        lengths."""
+        cell = np.asarray(layout.assign(self.midpoints), dtype=np.int64)
+        if np.any(cell >= n_cells):
+            raise ValueError(
+                f"the layout returned cell {cell.max()}; n_cells is {n_cells}"
+            )
+        inside = cell >= 0
+        out = np.zeros((self.n_paths, n_cells))
+        np.add.at(out, (self.path[inside], cell[inside]), self.length_km[inside])
+        return out
+
+    def total_km(self) -> NDArray[np.float64]:
+        """Each path's whole length, km."""
+        return np.asarray(
+            np.bincount(self.path, weights=self.length_km, minlength=self.n_paths),
+            dtype=np.float64,
+        )
+
+
+def _pieces(
+    length_km: NDArray[np.float64], step_km: float
+) -> tuple[NDArray[np.int64], NDArray[np.float64], NDArray[np.int64]]:
+    """For each piece, its path and the fraction along the path of its
+    midpoint."""
+    if step_km <= 0:
+        raise ValueError(f"step_km must be positive, got {step_km}")
+    count = np.maximum(np.ceil(length_km / step_km).astype(int), 1)
+    path = np.repeat(np.arange(length_km.size), count)
+    first = np.concatenate([[0], np.cumsum(count)[:-1]])
+    index = np.arange(path.size) - np.repeat(first, count)
+    fraction = (index + 0.5) / np.repeat(count, count)
+    return (
+        path.astype(np.int64),
+        np.asarray(fraction, dtype=np.float64),
+        count.astype(np.int64),
+    )
+
+
+def geodesic_paths(
+    projection: Projection,
+    start_lon: ArrayLike,
+    start_lat: ArrayLike,
+    end_lon: ArrayLike,
+    end_lat: ArrayLike,
+    *,
+    start_depth_km: ArrayLike | None = None,
+    end_depth_km: ArrayLike | None = None,
+    step_km: float = 1.0,
+    through: Literal["chord", "surface"] = "chord",
+) -> Paths:
+    """Source-to-station paths sampled on the WGS84 ellipsoid, in
+    ``projection``'s km.
+
+    Without depths, each path follows the geodesic: it is cut into pieces no
+    longer than ``step_km`` along it, and each piece's midpoint is projected.
+    Lengths are geodesic.
+
+    With depths, in 3D, ``through`` chooses the path:
+
+    - ``"chord"``: the straight line between the two points through the
+      Earth, in Earth-centred coordinates. It passes deeper than both ends
+      in between, by about ``L²/8R`` for a surface-to-surface path of length
+      ``L`` (20 km at 1,000 km). Lengths are the chord's.
+    - ``"surface"``: the geodesic, with depth linear in the distance along
+      it. Piece lengths combine the geodesic and the depth change; the
+      shortening of arcs with depth (0.3% at 20 km) is left out.
+
+    Each piece's midpoint is converted back to longitude, latitude and depth,
+    and projected.
+    """
+    import pyproj  # noqa: PLC0415
+
+    lon1, lat1, lon2, lat2 = np.broadcast_arrays(
+        *(
+            np.atleast_1d(np.asarray(v, dtype=np.float64))
+            for v in (start_lon, start_lat, end_lon, end_lat)
+        )
+    )
+    geod = pyproj.Geod(ellps="WGS84")
+    azimuth, _, metres = geod.inv(lon1, lat1, lon2, lat2)
+    surface_km = np.asarray(metres, dtype=np.float64) / 1000.0
+    three_d = start_depth_km is not None or end_depth_km is not None
+
+    if not three_d:
+        path, fraction, _ = _pieces(surface_km, step_km)
+        lon, lat, _ = geod.fwd(
+            lon1[path],
+            lat1[path],
+            np.asarray(azimuth)[path],
+            fraction * surface_km[path] * 1000.0,
+        )
+        count = np.bincount(path, minlength=lon1.size)
+        return Paths(
+            midpoints=projection.points(lon, lat),
+            length_km=(surface_km / np.maximum(count, 1))[path],
+            path=path.astype(np.int64),
+            n_paths=int(lon1.size),
+        )
+
+    depth1 = np.broadcast_to(
+        np.asarray(0.0 if start_depth_km is None else start_depth_km, dtype=np.float64),
+        lon1.shape,
+    )
+    depth2 = np.broadcast_to(
+        np.asarray(0.0 if end_depth_km is None else end_depth_km, dtype=np.float64),
+        lon1.shape,
+    )
+    if through == "surface":
+        total = np.hypot(surface_km, depth2 - depth1)
+        path, fraction, count = _pieces(total, step_km)
+        lon, lat, _ = geod.fwd(
+            lon1[path],
+            lat1[path],
+            np.asarray(azimuth)[path],
+            fraction * surface_km[path] * 1000.0,
+        )
+        depth = depth1[path] + fraction * (depth2 - depth1)[path]
+        return Paths(
+            midpoints=projection.points(lon, lat, depth),
+            length_km=(total / count)[path],
+            path=path.astype(np.int64),
+            n_paths=int(lon1.size),
+        )
+    if through != "chord":
+        raise ValueError(f"through must be 'chord' or 'surface', got {through!r}")
+    to_ecef = pyproj.Transformer.from_crs("EPSG:4979", "EPSG:4978", always_xy=True)
+    from_ecef = pyproj.Transformer.from_crs("EPSG:4978", "EPSG:4979", always_xy=True)
+    a = np.stack(to_ecef.transform(lon1, lat1, -depth1 * 1000.0), axis=-1) / 1000.0
+    b = np.stack(to_ecef.transform(lon2, lat2, -depth2 * 1000.0), axis=-1) / 1000.0
+    chord = np.linalg.norm(b - a, axis=1)
+    path, fraction, count = _pieces(chord, step_km)
+    point = (a[path] + fraction[:, None] * (b - a)[path]) * 1000.0
+    lon, lat, height = from_ecef.transform(point[:, 0], point[:, 1], point[:, 2])
+    return Paths(
+        midpoints=projection.points(lon, lat, -np.asarray(height) / 1000.0),
+        length_km=(chord / count)[path],
+        path=path.astype(np.int64),
+        n_paths=int(lon1.size),
+    )
 
 
 def path_integral(block: str, lengths: ArrayLike) -> TermFunction:

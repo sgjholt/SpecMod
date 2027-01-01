@@ -25,6 +25,7 @@ from specmod.inversion import (
     RegularGrid,
     Term,
     VoronoiCells,
+    geodesic_distance_km,
     hard,
     soft,
 )
@@ -32,6 +33,7 @@ from specmod.inversion.field import (
     Covariance,
     covariance_prior,
     field_table,
+    geodesic_paths,
     krige,
     mean_field,
     path_integral,
@@ -142,6 +144,135 @@ class TestCovarianceAndKriging:
         assert field.tolist() == [1.0, 3.0]
         with pytest.raises(ValueError, match="layout"):
             mean_field([(layout.centres, [1.0, 3.0])], [[0.5]])
+
+
+class TestGeodesicPaths:
+    """Paths sampled on the WGS84 ellipsoid and then projected, against straight
+    lines drawn in the projection.
+
+    A straight line between two projected points is not the projected geodesic:
+    in an azimuthal equidistant projection centred on the data the two part by
+    up to 0.2 km within 400 km of the centre, 3 km within 1,000 km and 24 km
+    within 2,000 km. geodesic_paths cuts each path along the geodesic (or, in
+    3D, the chord through the Earth), so its pieces lie on the path and carry
+    its true length.
+    """
+
+    CENTRE = (10.0, 45.0)
+
+    @staticmethod
+    def _stray(radius_km: float, n: int = 60) -> float:
+        """Largest distance, km, between the straight projected line and the
+        projected geodesic, over ``n`` random pairs within ``radius_km`` of the
+        centre, at 41 points along each."""
+        import pyproj  # noqa: PLC0415
+
+        geod = pyproj.Geod(ellps="WGS84")
+        rng = np.random.default_rng(0)
+        azimuth = rng.uniform(-180, 180, (2, n))
+        distance = np.sqrt(rng.uniform(0, radius_km**2, (2, n))) * 1000
+        lon, lat, _ = geod.fwd(
+            np.full((2, n), TestGeodesicPaths.CENTRE[0]),
+            np.full((2, n), TestGeodesicPaths.CENTRE[1]),
+            azimuth,
+            distance,
+        )
+        projection = Projection.centred_on(lon.ravel(), lat.ravel())
+        paths = geodesic_paths(projection, lon[0], lat[0], lon[1], lat[1], step_km=10)
+        ends = [projection.points(lon[k], lat[k]) for k in (0, 1)]
+        worst = 0.0
+        for i in range(n):
+            on = paths.midpoints[paths.path == i]
+            a, b = ends[0][i], ends[1][i]
+            direction = (b - a) / np.linalg.norm(b - a)
+            offset = on - a
+            across = offset - np.outer(offset @ direction, direction)
+            worst = max(worst, float(np.linalg.norm(across, axis=1).max()))
+        return worst
+
+    def test_straight_lines_stray_from_the_geodesic_with_distance(self) -> None:
+        """Within 400 km the straight line stays within 0.3 km of the geodesic;
+        within 2,000 km it strays by more than 15 km: why long paths are sampled
+        on the ellipsoid."""
+        assert self._stray(400.0) < 0.3
+        assert self._stray(2000.0) > 15.0
+
+    def test_pieces_add_up_to_the_geodesic(self) -> None:
+        """Each path's pieces sum to its geodesic length, and no piece is longer
+        than step_km."""
+        lon1, lat1, lon2, lat2 = [5.0, 2.0], [44.0, 40.0], [20.0, 12.0], [47.0, 52.0]
+        projection = Projection.centred_on([*lon1, *lon2], [*lat1, *lat2])
+        paths = geodesic_paths(projection, lon1, lat1, lon2, lat2, step_km=5.0)
+        assert paths.total_km() == pytest.approx(
+            geodesic_distance_km(lon1, lat1, lon2, lat2), rel=1e-12
+        )
+        assert paths.length_km.max() <= 5.0
+
+    def test_cells_are_counted_along_the_geodesic(self) -> None:
+        """A 1,660 km east-west path at 60N, in a projection centred 1,100 km away
+        at 50N: the projected geodesic bows more than 5 km from the straight line
+        between its projected ends, and the straight line is about 10 km too long.
+        On 5 km cells the geodesic crosses cells the straight line misses, and its
+        lengths add up to the geodesic distance."""
+        projection = Projection.centred_on([15.0], [50.0])
+        paths = geodesic_paths(projection, [0.0], [60.0], [30.0], [60.0], step_km=1)
+        a, b = projection.points([0.0, 30.0], [60.0, 60.0])
+        unit = (b - a) / np.linalg.norm(b - a)
+        offset = paths.midpoints - a
+        assert np.abs(offset[:, 0] * unit[1] - offset[:, 1] * unit[0]).max() > 5.0
+
+        grid = RegularGrid([np.arange(-1200, 1201, 5.0), np.arange(0, 1500, 5.0)])
+        n = int(np.prod(grid.shape))
+        along_geodesic = paths.lengths(grid, n)
+        along_line = path_lengths(grid, a[None, :], b[None, :], n, step=1)
+        geodesic = float(geodesic_distance_km(0.0, 60.0, 30.0, 60.0))
+        assert along_geodesic.sum() == pytest.approx(geodesic, rel=1e-9)
+        assert along_line.sum() - geodesic > 5.0
+        assert ((along_geodesic > 0) & (along_line == 0)).sum() > 20
+
+    def test_a_chord_passes_below_the_surface(self) -> None:
+        """A straight 3D path between two surface points 1,000 km apart passes
+        about L²/8R = 19.6 km below the surface half-way, and is shorter than
+        the geodesic."""
+        projection = Projection.centred_on([0.0, 12.0], [45.0, 45.0])
+        surface = float(geodesic_distance_km(0.0, 45.0, 12.0, 45.0))
+        chord = geodesic_paths(
+            projection,
+            [0.0],
+            [45.0],
+            [12.0],
+            [45.0],
+            start_depth_km=0.0,
+            end_depth_km=0.0,
+            step_km=1.0,
+        )
+        sag = surface**2 / (8 * 6371.0)
+        assert chord.midpoints[:, 2].max() == pytest.approx(sag, rel=0.03)
+        assert chord.total_km()[0] < surface
+
+    def test_a_surface_path_keeps_depth_linear(self) -> None:
+        """through="surface": depth runs linearly from 10 to 30 km along the
+        geodesic, and the length combines the two."""
+        projection = Projection.centred_on([0.0, 3.0], [45.0, 45.0])
+        surface = float(geodesic_distance_km(0.0, 45.0, 3.0, 45.0))
+        path = geodesic_paths(
+            projection,
+            [0.0],
+            [45.0],
+            [3.0],
+            [45.0],
+            start_depth_km=10.0,
+            end_depth_km=30.0,
+            step_km=1.0,
+            through="surface",
+        )
+        depth = path.midpoints[:, 2]
+        assert depth[0] == pytest.approx(10.0, abs=0.1)
+        assert depth[-1] == pytest.approx(30.0, abs=0.1)
+        assert np.diff(depth) == pytest.approx(
+            np.full(depth.size - 1, depth[1] - depth[0])
+        )
+        assert path.total_km()[0] == pytest.approx(np.hypot(surface, 20.0), rel=1e-12)
 
 
 def test_a_field_converts_back_to_longitude_and_latitude() -> None:

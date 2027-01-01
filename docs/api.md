@@ -113,6 +113,7 @@ shows them in use.
 .. automodule:: specmod.inversion.solvers
 .. automodule:: specmod.inversion.anchors
 .. automodule:: specmod.inversion.field
+.. automodule:: specmod.inversion.synthetic
 ```
 
 ## Output

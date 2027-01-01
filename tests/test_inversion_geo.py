@@ -133,9 +133,9 @@ class TestVoronoiInKilometres:
         return pd.DataFrame(
             {
                 "event": [f"e{i}" for i in range(60)],
-                "olon": lon,
-                "olat": lat,
-                "dep": depth,
+                "longitude": lon,
+                "latitude": lat,
+                "depth_km": depth,
             }
         )
 
@@ -143,7 +143,9 @@ class TestVoronoiInKilometres:
         """Cells built from longitude and latitude keep their projection, and
         their seeds convert back to points near the data."""
         events = self._events()
-        cells = VoronoiCells.even_over(events["olon"], events["olat"], 6, seed=0)
+        cells = VoronoiCells.even_over(
+            events["longitude"], events["latitude"], 6, seed=0
+        )
         assert cells.projection is not None
         lon, lat = cells.centres_lonlat()
         assert np.all(np.abs(lon - MAGNA[0]) < 2)
@@ -154,7 +156,11 @@ class TestVoronoiInKilometres:
         and depth are projected to km and every event lands in a cell."""
         events = self._events()
         cells = VoronoiCells.even_over(
-            events["olon"], events["olat"], 6, depth_km=events["dep"], seed=0
+            events["longitude"],
+            events["latitude"],
+            6,
+            depth_km=events["depth_km"],
+            seed=0,
         )
         selection = limit_per_cell(events, cells, 3)
         assert (selection.events["cell"] >= 0).all()
@@ -170,7 +176,7 @@ class TestVoronoiInKilometres:
 
     def test_degree_like_values_warn(self) -> None:
         """Unnamed coordinates whose values fit degrees over a small area warn."""
-        events = self._events().rename(columns={"olon": "a", "olat": "b"})
+        events = self._events().rename(columns={"longitude": "a", "latitude": "b"})
         cells = VoronoiCells(np.array([[-112.0, 40.0], [-111.0, 41.0]]))
         with pytest.warns(UserWarning, match="longitude and latitude"):
             limit_per_cell(events, cells, 3, coordinates=("a", "b"))
