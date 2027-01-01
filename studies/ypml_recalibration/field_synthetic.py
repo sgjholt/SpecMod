@@ -25,7 +25,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from specmod.inversion import Problem, RegularGrid, Term, VoronoiCells, soft
+from specmod.inversion import (
+    ConjugateGradients,
+    Problem,
+    RegularGrid,
+    Term,
+    VoronoiCells,
+    soft,
+)
 from specmod.inversion.field import (
     Covariance,
     covariance_prior,
@@ -127,7 +134,7 @@ def main() -> None:
             observed=data,
             sigma=sigma,
             constraints=[soft("prior", covariance_prior("q", centres, prior), 1.0)],
-        ).solve(method="cg", cg_iterations=2000, max_iterations=2)
+        ).solve(algorithm=ConjugateGradients(cg_iterations=2000, max_iterations=2))
         result = error(solution.parameters["q"])
         print(f"covariance prior, length x{factor:g}: {result:.3f}")
 

@@ -148,7 +148,7 @@ common constraints.
 ## Nonlinear terms
 
 A term can be any differentiable function of its parameters. `solve()` takes
-Gauss-Newton steps from `initial` until the step is below `tolerance`:
+Gauss-Newton steps from `initial` until the step is negligible:
 
 ```python
 x = np.linspace(0.0, 5.0, 60)
@@ -167,6 +167,102 @@ print(fit.parameters["rate"], fit.converged)
 
 `check()` on a nonlinear problem tests the linearisation at the starting
 values.
+
+## Misfit and algorithm
+
+`solve(misfit, algorithm)` chooses the two separately. The misfit is what each
+data residual costs, after standardising it to $u = (\text{observed} -
+\text{predicted}) / (\sigma \cdot \text{scale})$; soft constraints always
+cost their square.
+
+| `misfit` | Cost of $u$ | `scale` |
+|---|---|---|
+| `"least_squares"` (default), `LeastSquares()` | $u^2$ | 1 |
+| `"huber"`, `Huber(delta=1.345)` | $u^2$ within `delta`, $2\,\delta |u| - \delta^2$ beyond | estimated |
+| `"l1"`, `L1()` | $2|u|$ | estimated |
+| `CustomMisfit(fn, name=, scale=)` | `fn(u)`, differentiable, about $u^2$ near zero | given |
+
+An estimated scale is 1.4826 times the median absolute deviation of the
+least-squares residuals; `solution.scale` reports it. A robust misfit
+down-weights data rows and so strengthens every soft constraint relative to
+the data; choose a smoothing weight under the misfit it will be used with.
+
+| `algorithm` | How | Hard constraints | Standard errors |
+|---|---|---|---|
+| `"direct"` (default), `Direct()` | Gauss-Newton with an exact constrained solve per step; iteratively reweighted for misfits other than least squares | exact | least squares: normal matrix; Huber: Huber's asymptotic formula; otherwise none |
+| `"cg"`, `ConjugateGradients()` | conjugate gradients, no matrix formed; least squares only | refused | none |
+| `"lbfgs"`, `LBFGS()` | L-BFGS on the total cost, gradients by autodiff | exact if linear | none |
+| `"metropolis"`, `Metropolis(samples=, burn=, seed=)` | samples $\exp(-\text{cost}/2)$; `solution.samples` holds them | exact if linear | from the samples |
+
+"None" is `nan` in `solution.stderr`. An algorithm that cannot hold the
+problem's hard constraints raises and names them; a nonlinear hard
+constraint under `LBFGS` or `Metropolis` raises at the solution.
+`solution.method` records the pair, such as `"huber, direct"`.
+`Metropolis` samples a posterior only when `sigma` times the scale is the
+data's standard deviation, and takes `sigma` as given; the direct
+least-squares errors are scaled by the misfit per degree of freedom unless
+`solve(..., scale_covariance=False)`.
+
+```python
+from specmod.inversion import LBFGS, CustomMisfit, Metropolis
+
+line_x = np.linspace(0.0, 10.0, 80)
+line_y = 1.0 + 0.5 * line_x + rng.normal(0.0, 0.1, 80)
+line_y[::16] += 3.0  # five bad points
+line = Problem(
+    parameters={"a": ["a"], "b": ["b"]},
+    terms=[
+        Term("intercept", lambda p, d: jnp.broadcast_to(p["a"][0], d["x"].shape)),
+        Term("slope", lambda p, d: p["b"][0] * d["x"]),
+    ],
+    data={"x": line_x},
+    observed=line_y,
+    sigma=0.1,
+    constraints=[hard("intercept is 1", lambda p: p["a"] - 1.0)],
+)
+for misfit, algorithm in [
+    ("least_squares", "direct"),
+    ("huber", "direct"),
+    ("huber", LBFGS()),
+    (CustomMisfit(lambda u: jnp.log1p(u**2), name="cauchy", scale=1.0), "direct"),
+    ("least_squares", Metropolis(samples=3000, burn=1000, seed=0)),
+]:
+    fit = line.solve(misfit, algorithm)
+    print(f"{fit.method:>30}: slope {fit.parameters['b'][0]:.4f} ± {fit.stderr['b'][0]:.4f}")
+```
+
+An algorithm of your own is any object with `name`,
+`holds_hard_constraints` and `run(objective)`, returning a
+`solvers.Result(x, iterations, converged, covariance=None, samples=None)`.
+`objective` (`solvers.Objective`) gives the starting point `x0`, the
+standardised residuals, soft and hard rows, the total cost with its
+gradient, dense Jacobians and matrix-free products:
+
+```python
+from scipy.optimize import minimize
+
+from specmod.inversion.solvers import Result
+
+
+class NelderMead:
+    name = "nelder-mead"
+    holds_hard_constraints = False
+
+    def run(self, objective):
+        out = minimize(objective.loss, objective.x0, method="Nelder-Mead",
+                       options={"xatol": 1e-8, "fatol": 1e-10, "maxiter": 4000})
+        return Result(x=out.x, iterations=out.nit, converged=out.success)
+
+
+free_line = Problem(
+    parameters={"a": ["a"], "b": ["b"]},
+    terms=line.terms,
+    data={"x": line_x},
+    observed=line_y,
+    sigma=0.1,
+)
+print(free_line.solve("huber", NelderMead()).parameters)
+```
 
 ## Spreading and site terms from plateaus
 
@@ -206,6 +302,7 @@ Keyword arguments:
 | `constants` | `MediumConstants()` | $K$, and the radiation pattern, free surface and reference distance with `medium` |
 | `medium`, `depth_column` | `None`, `"depth_km"` | a `LayeredMedium` giving density and velocity at each event's depth; an event without a depth takes `constants` |
 | `terms`, `constraints` | none | added to the built-in ones |
+| `misfit`, `algorithm` | `"least_squares"`, `"direct"` | passed to `solve` ([Misfit and algorithm](#misfit-and-algorithm)), for the L-curve scan too |
 
 ```python
 from specmod.inversion import invert_plateau
@@ -364,7 +461,7 @@ whose `centres` are the points kriging starts from.
 This block builds a smooth random field on a 3 km grid, integrates it along
 600 random paths, and recovers it three ways: on one layout of 25 even
 Voronoi cells, kriged; as the mean of eight such layouts; and on the grid
-itself with the covariance as a prior. `solve(method="cg")` never forms the
+itself with the covariance as a prior. `solve(algorithm="cg")` never forms the
 matrix: conjugate gradients with products from `jax.linearize` and
 `jax.vjp`, for soft constraints only, without standard errors.
 
@@ -419,7 +516,7 @@ with_prior = Problem(
     observed=paths,
     sigma=noise,
     constraints=[soft("prior", covariance_prior("q", centres, covariance), 1.0)],
-).solve(method="cg")
+).solve(algorithm="cg")
 for name, estimate in [
     ("one layout, kriged", one_layout),
     ("mean of 8 layouts", layouts),
@@ -546,6 +643,31 @@ assert set(chosen_events.table["Evid"]) == set(amplitudes["Evid"])
 print(f"largest difference from the published distance correction: {difference:.1e}")
 assert difference < 1e-9
 ```
+
+## Worked example: bad amplitudes
+
+Five per cent of the synthetic plateaus from
+[A model from functions](#a-model-from-functions) are made bad, offset by 1
+to 2 in $\log_{10}\Omega$. Without smoothing, so only the misfit differs,
+least squares and Huber give about the same $g$ on the clean data, and Huber
+is closer to the truth on the bad:
+
+```python
+bad_rows = rng.random(len(table)) < 0.05
+offsets = rng.choice([-1.0, 1.0], len(table)) * rng.uniform(1.0, 2.0, len(table))
+damaged = table.assign(llpsp=table["llpsp"] + np.where(bad_rows, offsets, 0.0))
+
+errors = {}
+for label, data in [("clean", table), ("5% bad", damaged)]:
+    for misfit in ["least_squares", "huber"]:
+        fit = invert_plateau(data, nodes_km=nodes, known_mw=known, smoothing=0, misfit=misfit)
+        errors[label, misfit] = float(np.sqrt(np.mean((fit.spreading["log10_g"] - true_g) ** 2)))
+        print(f"{label:>7}, {misfit:>13}: error in g {errors[label, misfit]:.3f}")
+assert errors["5% bad", "huber"] < errors["5% bad", "least_squares"]
+```
+
+`studies/ypml_recalibration/robust_synthetic.py` runs the same comparison on
+the 7,728 Yellowstone observations.
 
 ## Precision and size
 

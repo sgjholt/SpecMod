@@ -128,15 +128,15 @@ class TestConjugateGradients:
     def test_it_matches_the_dense_solve(self) -> None:
         ridge = [soft("ridge", lambda p: p["b"], 10.0)]
         dense = self._problem(constraints=ridge).solve()
-        cg = self._problem(constraints=ridge).solve(method="cg")
+        cg = self._problem(constraints=ridge).solve(algorithm="cg")
         assert cg.parameters["b"] == pytest.approx(dense.parameters["b"], abs=1e-8)
         assert np.isnan(cg.stderr["b"]).all()
         assert cg.identifiability is None
 
     def test_hard_constraints_are_refused(self) -> None:
         problem = self._problem(constraints=[hard("fix", lambda p: p["b"][:1])])
-        with pytest.raises(ValueError, match="soft constraints only"):
-            problem.solve(method="cg")
+        with pytest.raises(ValueError, match="cannot hold exact constraints"):
+            problem.solve(algorithm="cg")
 
 
 def _random_rays(n: int, size: float, seed: int) -> tuple[np.ndarray, np.ndarray]:
@@ -231,6 +231,6 @@ def test_layout_means_and_the_prior_beat_one_layout() -> None:
         observed=data,
         sigma=sigma,
         constraints=[soft("prior", covariance_prior("q", centres, cov), 1.0)],
-    ).solve(method="cg")
+    ).solve(algorithm="cg")
     with_prior = error(prior.parameters["q"])
     assert with_prior < several < one

@@ -42,6 +42,7 @@ from ..magnitude import (
 from ..spreading import Tabulated
 from .core import Constraint, Problem, Solution, Term, hard, soft
 from .explore import distance_nodes
+from .solvers import Algorithm, Misfit
 from .terms import (
     codes,
     dtd,
@@ -392,16 +393,22 @@ def _second_difference_norm(values: NDArray[np.float64]) -> float:
 
 
 def scan_smoothing(
-    table: Any, factors: Sequence[float] = SMOOTHING_FACTORS, **options: Any
+    table: Any,
+    factors: Sequence[float] = SMOOTHING_FACTORS,
+    *,
+    misfit: Misfit | str = "least_squares",
+    algorithm: Algorithm | str = "direct",
+    **options: Any,
 ) -> LCurve:
-    """Solve once per smoothing factor and pick one; the options are
-    :func:`plateau_problem`'s keywords."""
+    """Solve once per smoothing factor and pick one. ``misfit`` and
+    ``algorithm`` go to :meth:`~specmod.inversion.Problem.solve`; the other
+    options are :func:`plateau_problem`'s keywords."""
     import pandas as pd  # noqa: PLC0415
 
     rows = []
     for factor in sorted(float(f) for f in factors):
         problem, _ = plateau_problem(table, **{**options, "smoothing": factor})
-        solution = problem.solve()
+        solution = problem.solve(misfit, algorithm)
         mse = float(np.mean(solution.residuals**2))
         rows.append(
             {
@@ -428,12 +435,15 @@ def invert_plateau(
     *,
     smoothing: float | Literal["auto"] = "auto",
     smoothing_factors: Sequence[float] = SMOOTHING_FACTORS,
+    misfit: Misfit | str = "least_squares",
+    algorithm: Algorithm | str = "direct",
     **options: Any,
 ) -> PlateauInversion:
     """Solve :func:`plateau_problem` for ``table``.
 
     ``smoothing="auto"`` scans ``smoothing_factors`` and takes
-    :func:`pick_smoothing`'s choice; a number sets the factor. The other
+    :func:`pick_smoothing`'s choice; a number sets the factor. ``misfit`` and
+    ``algorithm`` go to :meth:`~specmod.inversion.Problem.solve`. The other
     options are :func:`plateau_problem`'s keywords.
 
     Raises :class:`~specmod.inversion.UnderdeterminedError`, naming what is
@@ -444,13 +454,15 @@ def invert_plateau(
 
     curve: LCurve | None = None
     if smoothing == "auto":
-        curve = scan_smoothing(table, smoothing_factors, **options)
+        curve = scan_smoothing(
+            table, smoothing_factors, misfit=misfit, algorithm=algorithm, **options
+        )
         factor = curve.pick
     else:
         factor = float(smoothing)
 
     problem, frame = plateau_problem(table, **{**options, "smoothing": factor})
-    solution = problem.solve()
+    solution = problem.solve(misfit, algorithm)
     event_column = options.get("event_column", "event")
     station_column = options.get("station_column", "station")
     per_event = frame.groupby(event_column).size()
