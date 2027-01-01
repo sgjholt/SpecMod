@@ -351,6 +351,99 @@ def _spreading_parts(
     return blocks, spreading, rows
 
 
+def _row_log10_k(
+    frame: Any,
+    events: Sequence[Hashable],
+    event_code: NDArray[Any],
+    *,
+    event_column: str,
+    spreading_by: str | None,
+    constants: MediumConstants | None,
+    medium: LayeredMedium | None,
+    group_constants: Mapping[str, MediumConstants],
+    group_medium: Mapping[str, LayeredMedium],
+    depth_column: str,
+) -> NDArray[np.float64]:
+    """``log10 K`` for each row: its event's, from its group's constants and
+    medium where given, otherwise from ``constants`` and ``medium``."""
+    base, _ = _event_constants(
+        frame,
+        events,
+        event_column,
+        constants=constants,
+        medium=medium,
+        depth_column=depth_column,
+    )
+    out = base[event_code]
+    if spreading_by is None:
+        return np.asarray(out, dtype=np.float64)
+    labels = frame[spreading_by].astype(str).to_numpy()
+    unknown = sorted((set(group_constants) | set(group_medium)) - set(labels))
+    if unknown:
+        raise KeyError(f"no rows in groups {unknown}; groups are {sorted(set(labels))}")
+    for group in set(group_constants) | set(group_medium):
+        own, _ = _event_constants(
+            frame,
+            events,
+            event_column,
+            constants=group_constants.get(group, constants),
+            medium=group_medium.get(group, medium),
+            depth_column=depth_column,
+        )
+        inside = labels == group
+        out = np.where(inside, own[event_code], out)
+    return np.asarray(out, dtype=np.float64)
+
+
+def _site_parts(
+    frame: Any,
+    data: dict[str, NDArray[Any]],
+    stations: Sequence[Hashable],
+    *,
+    spreading_by: str | None,
+    site_sum_sigma: float | None,
+) -> tuple[dict[str, tuple[Hashable, ...]], TermFunction, list[Constraint]]:
+    """The site blocks, the term that reads them, and their sum-to-zero rows:
+    one block over every station, or one per group, each summing to zero over
+    that group's stations."""
+
+    def zero_sum(block: str, name: str) -> Constraint:
+        if site_sum_sigma is None:
+            return hard(name, sum_to_zero(block))
+        return soft(name, sum_to_zero(block), site_sum_sigma)
+
+    if spreading_by is None:
+        return (
+            {SITE: tuple(stations)},
+            indexed(SITE, "station"),
+            [zero_sum(SITE, "site sum")],
+        )
+    labels = frame[spreading_by].astype(str).to_numpy()
+    blocks: dict[str, tuple[Hashable, ...]] = {}
+    pieces: list[tuple[str, str, str]] = []
+    rows: list[Constraint] = []
+    for i, group in enumerate(str(g) for g in sorted(set(labels))):
+        inside = labels == group
+        code, own = codes(frame.loc[inside, _SITE_LABEL])
+        column, mask = f"site_code_{i}", f"site_in_{i}"
+        full = np.zeros(len(frame), dtype=np.int64)
+        full[inside] = code
+        data[column] = full
+        data[mask] = inside.astype(np.float64)
+        block = f"{SITE}:{group}"
+        blocks[block] = tuple(own)
+        pieces.append((block, column, mask))
+        rows.append(zero_sum(block, f"site sum ({group})"))
+
+    def term(p: Any, d: Any) -> jax.Array:
+        total = jnp.zeros(d["distance"].shape)
+        for block, column, mask in pieces:
+            total = total + d[mask] * p[block][d[column]]
+        return total
+
+    return blocks, term, rows
+
+
 def plateau_problem(
     table: Any,
     *,
@@ -370,13 +463,16 @@ def plateau_problem(
     missing_sigma: Literal["raise", "median", "drop", "equal"] = "raise",
     sigma_floor: float = 0.0,
     spreading_by: str | None = None,
+    site_by_group: bool = False,
     constants: MediumConstants | None = None,
     medium: LayeredMedium | None = None,
+    group_constants: Mapping[str, MediumConstants] | None = None,
+    group_medium: Mapping[str, LayeredMedium] | None = None,
     depth_column: str = "depth_km",
     interpolation: Literal["log_distance", "distance"] = "log_distance",
-    smoothing_operator: Literal["dtd", "differences", "curvature"] = "dtd",
+    smoothing_operator: Literal["dtd", "differences", "curvature"] = "curvature",
     smoothing_coordinate: Literal["index", "log_distance"] | None = None,
-    smoothing_form: Literal["rows", "integral"] = "rows",
+    smoothing_form: Literal["rows", "integral"] = "integral",
     site_sum_sigma: float | None = None,
     weight_column: str | None = None,
     terms: Sequence[Term] = (),
@@ -388,8 +484,9 @@ def plateau_problem(
     Blocks are ``"source"`` (:math:`\\log_{10} M_0` per event),
     ``"spreading"`` (:math:`\\log_{10} G` per node; ``"spreading:<group>"``
     per group with ``spreading_by``) and ``"site"`` (:math:`S_j` per site
-    label). Data columns are ``"event"`` and ``"station"`` (integer codes),
-    ``"distance"`` (km) and ``"log10_k"``. ``terms`` and ``constraints`` are
+    label; ``"site:<group>"`` per group with ``site_by_group``). Data columns
+    are ``"event"`` and ``"station"`` (integer codes), ``"distance"`` (km) and
+    ``"log10_k"``. ``terms`` and ``constraints`` are
     added to the built-in ones. The keywords are described in the guide's
     table.
     """
@@ -415,19 +512,26 @@ def plateau_problem(
     if missing:
         raise KeyError(f"events with a known Mw have no observations: {missing}")
 
-    log10_k, _ = _event_constants(
-        frame,
-        events,
-        event_column,
-        constants=constants,
-        medium=medium,
-        depth_column=depth_column,
-    )
+    if site_by_group and spreading_by is None:
+        raise ValueError("site_by_group needs spreading_by")
+    if (group_constants or group_medium) and spreading_by is None:
+        raise ValueError("group_constants and group_medium need spreading_by")
     data: dict[str, NDArray[Any]] = {
         "event": event_code,
         "station": station_code,
         "distance": distance,
-        "log10_k": log10_k[event_code],
+        "log10_k": _row_log10_k(
+            frame,
+            events,
+            event_code,
+            event_column=event_column,
+            spreading_by=spreading_by,
+            constants=constants,
+            medium=medium,
+            group_constants=group_constants or {},
+            group_medium=group_medium or {},
+            depth_column=depth_column,
+        ),
     }
     sigma = _row_sigma(frame, weight_column)
     data_weight = float(
@@ -447,13 +551,19 @@ def plateau_problem(
         form=smoothing_form,
         data_weight=data_weight,
     )
-    parameters: dict[str, Sequence[Hashable]] = {SOURCE: events, **curves}
-    parameters[SITE] = stations
+    sites, site_term, site_rows = _site_parts(
+        frame,
+        data,
+        stations,
+        spreading_by=spreading_by if site_by_group else None,
+        site_sum_sigma=site_sum_sigma,
+    )
+    parameters: dict[str, Sequence[Hashable]] = {SOURCE: events, **curves, **sites}
 
     built = [
         Term("source", lambda p, d: p[SOURCE][d["event"]] - d["log10_k"]),
         Term("spreading", spreading),
-        Term("site", indexed(SITE, "station")),
+        Term("site", site_term),
     ]
 
     indices = [position[label] for label in known_mw]
@@ -463,9 +573,7 @@ def plateau_problem(
         hard("known moments", tie)
         if known_mw_sigma is None
         else soft("known moments", tie, 1.5 * known_mw_sigma),
-        hard("site sum", sum_to_zero(SITE))
-        if site_sum_sigma is None
-        else soft("site sum", sum_to_zero(SITE), site_sum_sigma),
+        *site_rows,
         *smoothing_rows,
     ]
 
@@ -513,14 +621,15 @@ def _smoothing(
     else:
         if coordinate is not None:
             raise ValueError(
-                "smoothing_form='integral' integrates over the interpolation "
-                "coordinate; leave smoothing_coordinate unset"
+                "smoothing_form='integral' (the default) integrates over the "
+                "interpolation coordinate; smoothing_coordinate applies to "
+                "smoothing_form='rows'"
             )
         if operator == "dtd":
             raise ValueError(
-                "smoothing_form='integral' needs smoothing_operator='curvature' or "
-                "'differences': DᵀD's end rows are first differences over one "
-                "spacing, not terms of an integral"
+                "smoothing_operator='dtd' needs smoothing_form='rows': DᵀD's end "
+                "rows are first differences over one spacing, not terms of the "
+                "integral smoothing_form='integral' (the default) penalises"
             )
     if factor == 0:
         return []
@@ -597,9 +706,9 @@ def smoothing_scale(table: Any, **options: Any) -> float:
     It is ``sqrt(|J_g|² / |R|²)``: ``J_g`` the weighted data rows' derivatives
     with respect to :math:`g`, ``R`` the roughness rows at factor 1. It grows
     with the number of observations and shrinks with their sigma, and it
-    changes with the smoothing operator and coordinate, so a factor relative
-    to it carries from one data set to another where an absolute factor does
-    not. The options are :func:`plateau_problem`'s keywords.
+    changes with the nodes, the operator and the form. It places the factors
+    :func:`scan_smoothing` tries; it is not a unit of smoothness. The options
+    are :func:`plateau_problem`'s keywords.
     """
     problem, _ = plateau_problem(table, **{**options, "smoothing": 1.0})
     return _scale(problem)
@@ -611,8 +720,8 @@ class LCurve:
 
     ``table`` has ``smoothing``, ``relative`` (the factor over ``scale``),
     ``mse`` (mean square data residual), ``misfit`` (its square root) and
-    ``roughness`` (the norm of the second differences of :math:`g` between
-    neighbouring nodes, over every group). ``pick`` is the factor
+    ``roughness`` (the norm of what the smoothing penalises, without the
+    factor: the smoothing rows at factor 1, over every group). ``pick`` is the factor
     :func:`pick_smoothing` chose; ``scale`` is :func:`smoothing_scale`.
     """
 
@@ -684,7 +793,8 @@ class PlateauInversion:
     ``spreading`` has ``distance_km``, ``log10_g`` and ``stderr``, and
     ``group`` with ``spreading_by``; ``sites`` has ``station`` (the site
     label, ``NET.STA`` where the network is known), ``correction``,
-    ``stderr`` and ``n`` (observations); ``events`` has ``event``,
+    ``stderr`` and ``n`` (observations), and ``group`` with
+    ``site_by_group``; ``events`` has ``event``,
     ``log10_m0``, ``mw``, ``stderr`` (of ``log10_m0``), ``mw_stderr``, ``n``
     and ``medium`` (where its :math:`K` came from). ``smoothing`` is the factor
     used; ``l_curve`` is the scan it was picked from, or ``None`` when it was
@@ -735,20 +845,38 @@ class PlateauInversion:
             interpolation=self.interpolation,
         )
 
-    def station_corrections(self) -> dict[str, float]:
-        """:math:`S_j` by site label, for ``station_corrections=``."""
+    def station_corrections(self, group: str | None = None) -> dict[str, float]:
+        """:math:`S_j` by site label, for ``station_corrections=``; ``group``
+        picks one group's with ``site_by_group``."""
+        sites = self.sites
+        if "group" in sites.columns:
+            if group is None:
+                groups = tuple(dict.fromkeys(str(g) for g in sites["group"]))
+                raise ValueError(
+                    f"this inversion has site terms per group; pass one of {groups}"
+                )
+            sites = sites[sites["group"] == str(group)]
+            if sites.empty:
+                raise KeyError(f"no site terms for group {group!r}")
+        elif group is not None:
+            raise ValueError("this inversion has one set of site terms; pass no group")
         return {
             str(s): float(c)
-            for s, c in zip(
-                self.sites["station"], self.sites["correction"], strict=True
-            )
+            for s, c in zip(sites["station"], sites["correction"], strict=True)
         }
 
 
-def _second_difference_norm(solution: Solution, problem: Problem) -> float:
-    total = 0.0
-    for block, _ in _spreading_blocks(problem):
-        total += float(np.sum(np.diff(solution.parameters[block], 2) ** 2))
+def _penalty_norm(solution: Solution, problem: Problem) -> float:
+    """The norm of what the smoothing penalises, without the factor: the
+    smoothing rows at factor 1, evaluated at the solution."""
+    rough = [c for c in problem.constraints if c.name.startswith("roughness")]
+    with float64():
+        params = {
+            name: jnp.asarray(values) for name, values in solution.parameters.items()
+        }
+        total = sum(
+            float(jnp.sum(jnp.ravel(jnp.asarray(c.fn(params))) ** 2)) for c in rough
+        )
     return math.sqrt(total)
 
 
@@ -785,7 +913,7 @@ def scan_smoothing(
                 "relative": factor / scale,
                 "mse": mse,
                 "misfit": math.sqrt(mse),
-                "roughness": _second_difference_norm(solution, problem),
+                "roughness": _penalty_norm(solution, problem),
             }
         )
     curve = pd.DataFrame(rows)
@@ -837,7 +965,6 @@ def invert_plateau(
     solution = problem.solve(misfit, algorithm)
     event_column = options.get("event_column", "event")
     per_event = frame.groupby(event_column).size()
-    per_station = frame.groupby(_SITE_LABEL).size()
     _, medium_labels = _event_constants(
         frame,
         problem.labels[SOURCE],
@@ -860,14 +987,29 @@ def invert_plateau(
             part.insert(0, "group", group)
         curves.append(part)
     spreading = pd.concat(curves, ignore_index=True)
-    sites = pd.DataFrame(
-        {
-            "station": problem.labels[SITE],
-            "correction": solution.parameters[SITE],
-            "stderr": solution.stderr[SITE],
-            "n": [int(per_station[s]) for s in problem.labels[SITE]],
-        }
-    )
+    site_tables = []
+    for block in problem.labels:
+        if block != SITE and not block.startswith(f"{SITE}:"):
+            continue
+        group = None if block == SITE else block[len(SITE) + 1 :]
+        rows = (
+            frame
+            if group is None
+            else frame[frame[options["spreading_by"]].astype(str) == group]
+        )
+        count = rows.groupby(_SITE_LABEL).size()
+        part = pd.DataFrame(
+            {
+                "station": problem.labels[block],
+                "correction": solution.parameters[block],
+                "stderr": solution.stderr[block],
+                "n": [int(count[s]) for s in problem.labels[block]],
+            }
+        )
+        if group is not None:
+            part.insert(0, "group", group)
+        site_tables.append(part)
+    sites = pd.concat(site_tables, ignore_index=True)
     log10_m0 = solution.parameters[SOURCE]
     events = pd.DataFrame(
         {
@@ -1104,10 +1246,11 @@ def bootstrap_plateau(
             }
             for block, labels in solution.labels.items():
                 store = collected.setdefault(block, {})
+                kind = SITE if block.startswith(f"{SITE}:") else block
                 for label, value in zip(
                     labels, solution.parameters[block], strict=True
                 ):
-                    if block in present and label not in present[block]:
+                    if kind in present and label not in present[kind]:
                         continue
                     store.setdefault(label, []).append(float(value))
     values = {

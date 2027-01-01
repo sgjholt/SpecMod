@@ -24,7 +24,7 @@ The thresholds sit about twice above what two noise seeds gave.
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import numpy as np
 import pandas as pd
@@ -39,6 +39,7 @@ from specmod.inversion import (
     invert_plateau,
     node_diagnostics,
     plateau_problem,
+    scan_smoothing,
     smoothing_scale,
 )
 from specmod.inversion.core import float64
@@ -46,13 +47,10 @@ from specmod.inversion.synthetic import Synthetic, local_network, regional_netwo
 from specmod.inversion.terms import dtd, roughness
 from specmod.magnitude import event_magnitude
 
-#: The reported errors plus a floor for the 0.1 the fits do not report, and
-#: the smoothing that penalises curvature only.
-OPTIONS = {
-    "sigma_column": "llpsp-stderr",
-    "sigma_floor": 0.1,
-    "smoothing_operator": "curvature",
-}
+#: The library's defaults: equal weights, and the integral of the squared
+#: curvature of g as the smoothing penalty. Tests that need other settings
+#: name them.
+OPTIONS: dict[str, Any] = {}
 
 
 def _mw_errors(result, case: Synthetic) -> pd.DataFrame:  # type: ignore[no-untyped-def]
@@ -96,30 +94,30 @@ class TestLocalNetwork:
     """150 events on 25 stations of two networks, 3 to 120 km, six known Mw."""
 
     def test_mw_comes_back(self, local) -> None:  # type: ignore[no-untyped-def]
-        """The 144 unknown events' Mw within 0.04 rms (seeds gave 0.017 and 0.021):
-        the inversion's purpose is Mw, and at these distances most events are
-        seen by tens of stations."""
+        """The 144 unknown events' Mw within 0.04 rms (seeds 0 and 1 gave 0.018
+        and 0.021): the inversion's purpose is Mw, and at these distances most
+        events are seen by tens of stations."""
         case, result = local
         assert np.sqrt(np.mean(_mw_errors(result, case)["error"] ** 2)) < 0.04
 
     def test_mw_error_bars_match_the_errors(self, local) -> None:  # type: ignore[no-untyped-def]
-        """The Mw errors over their standard errors spread by 0.6 to 1.5 (about
-        0.9 measured): with the floor standing for the unreported scatter, the
-        error bars are neither too small nor too large."""
+        """The Mw errors over their standard errors spread by 0.6 to 1.5: with
+        equal weights the standard errors are scaled by the residuals' scatter,
+        and come out neither too small nor too large."""
         case, result = local
         assert 0.6 < _mw_errors(result, case)["z"].std() < 1.5
 
     def test_g_comes_back_at_every_node(self, local) -> None:  # type: ignore[no-untyped-def]
         """G(R), bend between 40 and 70 km included, within 0.05 rms and 5
-        standard errors at every node (0.027 and 3.5 measured), end nodes
-        included."""
+        standard errors at every node, end nodes included (0.022 and 0.019 rms,
+        3.9 standard errors at most, measured)."""
         case, result = local
         g = _g_errors(result, case)
         assert np.sqrt(np.mean(g["error"] ** 2)) < 0.05
         assert g["z"].abs().max() < 5.0
 
     def test_site_terms_come_back(self, local) -> None:  # type: ignore[no-untyped-def]
-        """The 25 site terms within 0.03 rms (0.012 measured)."""
+        """The 25 site terms within 0.03 rms (0.012 and 0.011 measured)."""
         case, result = local
         assert np.sqrt(np.mean(_site_errors(result, case) ** 2)) < 0.03
 
@@ -138,20 +136,20 @@ class TestRegionalNetwork:
     Mw, station codes repeated across networks."""
 
     def test_mw_comes_back(self, regional) -> None:  # type: ignore[no-untyped-def]
-        """The 92 unknown events' Mw within 0.03 rms (0.011 and 0.013 measured)."""
+        """The 92 unknown events' Mw within 0.03 rms (0.011 and 0.014 measured)."""
         case, result = regional
         errors = _mw_errors(result, case)
         assert np.sqrt(np.mean(errors["error"] ** 2)) < 0.03
         assert 0.6 < errors["z"].std() < 1.5
 
     def test_g_comes_back_over_the_whole_range(self, regional) -> None:  # type: ignore[no-untyped-def]
-        """G(R) from 10 to 1,600 km within 0.07 rms (0.028 to 0.044 measured)."""
+        """G(R) from 10 to 1,600 km within 0.07 rms (0.048 and 0.018 measured)."""
         case, result = regional
         assert np.sqrt(np.mean(_g_errors(result, case)["error"] ** 2)) < 0.07
 
     def test_each_network_keeps_its_own_sites(self, regional) -> None:  # type: ignore[no-untyped-def]
         """RA.S01 and RC.S01 are two stations: 60 site terms come back, one per
-        network and station, within 0.05 rms of the truth (0.022 measured)."""
+        network and station, within 0.05 rms of the truth (0.013 measured)."""
         case, result = regional
         assert len(result.sites) == 60
         assert {"RA.S01", "RC.S01"} <= set(result.sites["station"])
@@ -194,11 +192,11 @@ class TestSmoothing:
     """What sets the smoothing, and what it penalises."""
 
     def test_the_scale_grows_with_the_square_root_of_the_rows(self) -> None:
-        """Every row twice doubles |J_g|², so smoothing_scale = sqrt(|J_g|²/|R|²)
-        grows by sqrt(2) exactly: the same factor means less smoothing on more
-        data, which an absolute default cannot follow."""
+        """With smoothing_form="rows", every row twice doubles |J_g|², so
+        smoothing_scale = sqrt(|J_g|²/|R|²) grows by sqrt(2) exactly: the same
+        raw factor means less smoothing on more data."""
         case = local_network(0, n_events=30)
-        options = {"known_mw": case.known_mw}
+        options = {"known_mw": case.known_mw, "smoothing_form": "rows"}
         once = smoothing_scale(case.table, **options)
         twice = smoothing_scale(
             pd.concat([case.table, case.table], ignore_index=True), **options
@@ -206,10 +204,14 @@ class TestSmoothing:
         assert twice / once == pytest.approx(np.sqrt(2.0), rel=1e-9)
 
     def test_the_scale_follows_the_plateau_errors(self) -> None:
-        """Halving every plateau's sigma doubles the weighted rows, so the scale
-        doubles exactly."""
+        """With smoothing_form="rows", halving every plateau's sigma doubles the
+        weighted rows, so the scale doubles exactly."""
         case = local_network(0, n_events=30)
-        options = {"known_mw": case.known_mw, "sigma_column": "llpsp-stderr"}
+        options = {
+            "known_mw": case.known_mw,
+            "sigma_column": "llpsp-stderr",
+            "smoothing_form": "rows",
+        }
         table = case.table
         half = table.assign(**{"llpsp-stderr": table["llpsp-stderr"] / 2})
         ratio = smoothing_scale(half, **options) / smoothing_scale(table, **options)
@@ -245,9 +247,10 @@ class TestSmoothing:
         """DᵀD's end rows are first differences, so on the local case it pulls g
         towards zero slope where data are few: the end-node error exceeds 0.15
         (0.37 measured), against under 0.1 for the curvature penalty at every
-        node. Recorded so a change to either shows up."""
+        node. Recorded so a change to either shows up. DᵀD needs the raw row
+        form."""
         case = local_network(0)
-        options = {**OPTIONS, "smoothing_operator": "dtd"}
+        options = {"smoothing_operator": "dtd", "smoothing_form": "rows"}
         dtd_result = invert_plateau(case.table, known_mw=case.known_mw, **options)
         g = _g_errors(dtd_result, case)["error"].abs()
         assert max(g.iloc[0], g.iloc[-1]) > 0.15
@@ -324,21 +327,39 @@ class TestIntegralSmoothing:
             else:
                 assert change < bound
 
-    def test_dtd_and_a_coordinate_are_refused(self) -> None:
+    def test_dtd_and_a_coordinate_need_the_row_form(self) -> None:
         """DᵀD's end rows are not terms of an integral, and the integral is always
-        over the interpolation coordinate: both raise."""
+        over the interpolation coordinate: under the default form both raise,
+        and the error names smoothing_form="rows"; with it, both are accepted."""
         case = local_network(0, n_events=20)
         options = {"known_mw": case.known_mw, "smoothing": 1.0}
-        with pytest.raises(ValueError, match="DᵀD"):
-            plateau_problem(case.table, smoothing_form="integral", **options)
-        with pytest.raises(ValueError, match="smoothing_coordinate"):
-            plateau_problem(
-                case.table,
-                smoothing_form="integral",
-                smoothing_operator="curvature",
-                smoothing_coordinate="log_distance",
-                **options,
+        with pytest.raises(ValueError, match="smoothing_form='rows'"):
+            plateau_problem(case.table, smoothing_operator="dtd", **options)
+        with pytest.raises(ValueError, match="smoothing_form='rows'"):
+            plateau_problem(case.table, smoothing_coordinate="log_distance", **options)
+        plateau_problem(
+            case.table,
+            smoothing_operator="dtd",
+            smoothing_coordinate="log_distance",
+            smoothing_form="rows",
+            **options,
+        )
+
+    def test_the_l_curve_measures_what_is_penalised(self) -> None:
+        """On uneven nodes (a cluster between 20 and 40 km), the L-curve's roughness
+        is the integral's own norm, sqrt(∫ g''² dx): it falls steadily as the
+        factor grows. The second differences by index, which the integral does
+        not penalise, need not."""
+        case = local_network(0)
+        rhyp = case.table["rhyp"]
+        nodes = np.unique(
+            np.concatenate(
+                [np.geomspace(rhyp.min(), rhyp.max(), 8), np.geomspace(20, 40, 9)]
             )
+        )
+        curve = scan_smoothing(case.table, known_mw=case.known_mw, nodes_km=nodes)
+        rough = curve.table["roughness"].to_numpy()
+        assert np.all(np.diff(rough) <= 1e-9 * rough[:-1])
 
 
 class TestPlateauErrors:
@@ -483,4 +504,80 @@ class TestSpreadingByGroup:
                 spreading_by="phase",
                 smoothing=1.0,
                 **OPTIONS,
+            )
+
+
+class TestPerGroupSitesAndConstants:
+    """Options for a spreading_by group that is a phase: its own site terms, and
+    its own moment constant K."""
+
+    def test_site_terms_per_group_each_sum_to_zero(self) -> None:
+        """site_by_group=True: one site block per phase, each summing to zero over
+        its own stations; the sites table carries the group, and
+        station_corrections takes one. The synthetic sites are the same for P
+        and S, so both come back within 0.05 rms of them."""
+        case = regional_network(0, n_events=60, phases=True)
+        result = invert_plateau(
+            case.table,
+            known_mw=case.known_mw,
+            spreading_by="phase",
+            site_by_group=True,
+            smoothing=0.01,
+        )
+        assert set(result.sites["group"]) == {"P", "S"}
+        for phase in ("P", "S"):
+            rows = result.sites[result.sites["group"] == phase]
+            assert rows["correction"].sum() == pytest.approx(0.0, abs=1e-10)
+            corrections = result.station_corrections(phase)
+            assert len(corrections) == len(rows)
+        both = result.sites.assign(
+            truth=result.sites["station"].map(
+                dict(
+                    zip(
+                        case.stations["network"] + "." + case.stations["station"],
+                        case.stations["correction"],
+                        strict=True,
+                    )
+                )
+            )
+        )
+        error = both["correction"] - both["truth"]
+        assert np.sqrt(np.mean(error**2)) < 0.05
+        with pytest.raises(ValueError, match="site terms per group"):
+            result.station_corrections()
+
+    def test_site_terms_per_group_need_groups(self) -> None:
+        case = local_network(0, n_events=20)
+        with pytest.raises(ValueError, match="site_by_group needs spreading_by"):
+            plateau_problem(
+                case.table, known_mw=case.known_mw, smoothing=1.0, site_by_group=True
+            )
+
+    def test_a_group_takes_its_own_constants(self) -> None:
+        """group_constants gives the P rows K from P-wave constants (velocity
+        6,000 m/s, radiation 0.52) while the S rows keep the default; log10 K
+        differs between them by the constants' ratio."""
+        from specmod.inversion.plateau import _log10_k  # noqa: PLC0415
+        from specmod.magnitude import MediumConstants  # noqa: PLC0415
+
+        case = regional_network(0, n_events=20, phases=True)
+        p_wave = MediumConstants(velocity=6000.0, radiation_pattern=0.52)
+        problem, rows = plateau_problem(
+            case.table,
+            known_mw=case.known_mw,
+            smoothing=1.0,
+            spreading_by="phase",
+            group_constants={"P": p_wave},
+        )
+        k = problem.data["log10_k"]
+        p = (rows["phase"] == "P").to_numpy()
+        assert k[p] == pytest.approx(np.full(p.sum(), _log10_k(p_wave)))
+        assert k[~p] == pytest.approx(np.full((~p).sum(), _log10_k(None)))
+        with pytest.raises(KeyError, match="Lg"):
+            plateau_problem(
+                case.table,
+                known_mw=case.known_mw,
+                smoothing=1.0,
+                spreading_by="phase",
+                group_constants={"Lg": p_wave},
             )

@@ -316,12 +316,14 @@ Keyword arguments:
 | `interpolation` | `"log_distance"` | $g$ is linear in $\log_{10} R$ between nodes; `"distance"` makes it linear in $R$ |
 | `smoothing` | `"auto"` | the factor $\alpha$ of [The penalty](#the-penalty); `"auto"` picks it from an L-curve ([Choosing the smoothing](#choosing-the-smoothing)), a number sets it, `0` turns smoothing off |
 | `smoothing_factors` | `None` | the factors `"auto"` scans; `None` scans 0.01 to 100 times `smoothing_scale` |
-| `smoothing_operator` | `"dtd"` | what is penalised: `"dtd"`, $D^\mathsf{T}D\,g$ with $D$ the first difference between neighbouring nodes (second differences inside, first differences at the two ends); `"curvature"`, second differences only; `"differences"`, first and second differences, as separate rows. The penalty for each is in [The penalty](#the-penalty) |
-| `smoothing_coordinate` | `None` | with `smoothing_form="rows"`: differences between neighbouring nodes (`None` or `"index"`), or divided by the node spacing in $\log_{10} R$ (`"log_distance"`) |
-| `smoothing_form` | `"rows"` | `"rows"`: the factor multiplies the rows, as `lininvbox` does, for reproducing earlier models. `"integral"`: the factor is a smoothness that means the same for any number of observations, sigma or node spacing |
+| `smoothing_operator` | `"curvature"` | what is penalised: `"curvature"`, second differences of $g$; `"differences"`, first and second differences, as separate rows; `"dtd"`, $D^\mathsf{T}D\,g$ with $D$ the first difference between neighbouring nodes (second differences inside, first differences at the two ends), with `smoothing_form="rows"` only. The penalty for each is in [The penalty](#the-penalty) |
+| `smoothing_coordinate` | `None` | with `smoothing_form="rows"` only: differences between neighbouring nodes (`None` or `"index"`), or divided by the node spacing in $\log_{10} R$ (`"log_distance"`) |
+| `smoothing_form` | `"integral"` | `"integral"`: the factor is a smoothness that means the same for any number of observations, sigma or node spacing. `"rows"`: the factor multiplies the rows, as `lininvbox` does, for reproducing a model made with a raw factor |
 | `sigma_column`, `missing_sigma`, `sigma_floor` | `None`, `"raise"`, 0 | each plateau's sigma ([Plateau errors](#plateau-errors)) |
 | `network_column`, `station_aliases` | `"network"`, `None` | the site labels ([Site labels](#site-labels)) |
 | `spreading_by` | `None` | a column; one $g$ per value ([G(R) by phase or region](#gr-by-phase-or-region)) |
+| `site_by_group` | `False` | with `spreading_by`, site terms per group, each summing to zero over its own stations |
+| `group_constants`, `group_medium` | `None` | with `spreading_by`, group → `MediumConstants` or `LayeredMedium` for that group's $K$; other groups take `constants` and `medium` |
 | `constants` | `MediumConstants()` | $K$, and the radiation pattern, free surface and reference distance with `medium` |
 | `medium`, `depth_column` | `None`, `"depth_km"` | a `LayeredMedium` giving density and velocity at each event's depth; an event without a depth takes `constants` |
 | `terms`, `constraints` | none | added to the built-in ones |
@@ -352,10 +354,7 @@ from specmod.inversion.synthetic import local_network, regional_network
 
 local = local_network(0)
 print(local.table[["event", "network", "station", "rhyp", "llpsp", "llpsp-stderr"]].head())
-weights = {"sigma_column": "llpsp-stderr", "sigma_floor": 0.1}
-result = invert_plateau(
-    local.table, known_mw=local.known_mw, smoothing_operator="curvature", **weights
-)
+result = invert_plateau(local.table, known_mw=local.known_mw)
 print(result.spreading.head())
 print(result.sites.head())
 print(result.events.head())
@@ -390,9 +389,7 @@ from types import SimpleNamespace
 from specmod.magnitude import event_magnitude
 
 regional = regional_network(0)
-far = invert_plateau(
-    regional.table, known_mw=regional.known_mw, smoothing_operator="curvature", **weights
-)
+far = invert_plateau(regional.table, known_mw=regional.known_mw)
 label = next(e for e in regional.events["event"] if e not in regional.known_mw)
 one = regional.table[regional.table["event"] == label]
 mw = event_magnitude(
@@ -417,9 +414,17 @@ covariance, such as Powell's, leaves it empty.
 
 A fit's standard error covers the spectral fit only, not the radiation
 pattern or the path, which scatter plateaus the fit cannot see.
-`sigma_floor` adds a constant in quadrature, $\sqrt{e^2 + f^2}$. On the two
-synthetic cases (0.1 of unreported scatter, curvature smoothing), Mw error
-rms and the spread of error over `mw_stderr`:
+`sigma_floor` adds a constant in quadrature, $\sqrt{e^2 + f^2}$:
+
+```python
+weighted = invert_plateau(
+    local.table, known_mw=local.known_mw, sigma_column="llpsp-stderr", sigma_floor=0.1
+)
+print(weighted.observations["sigma"].describe().round(3))
+```
+
+On the two synthetic cases (0.1 of unreported scatter, curvature smoothing),
+Mw error rms and the spread of error over `mw_stderr`:
 
 | Weights | local, seed 0 | local, seed 1 | regional, seed 0 | regional, seed 1 |
 |---|---|---|---|---|
@@ -429,7 +434,8 @@ rms and the spread of error over `mw_stderr`:
 
 Weighting by the reported errors alone trusts the precise fits beyond the
 scatter they leave out: Mw comes back worse and its error bars too small.
-With the floor, or with equal weights, the error bars match the errors.
+With the floor, or with equal weights (the default), the error bars match
+the errors.
 
 ### Site labels
 
@@ -555,8 +561,10 @@ print(centred.inverse(east, north))
 
 With `smoothing="auto"`, `invert_plateau` solves once per factor and keeps
 the factor where the L-curve, $\log_{10}$ mean square residual against
-$\log_{10}$ roughness, bends most. Roughness is the norm of the second
-differences of $g$ between neighbouring nodes.
+$\log_{10}$ roughness, bends most. Roughness is the norm of what the penalty
+measures, without the factor: $\sqrt{\int (g'')^2\,dx}$ under the defaults,
+$\lvert D^\mathsf{T}D\,g\rvert$ for `"dtd"` rows, and so on ([The
+penalty](#the-penalty)).
 
 #### The penalty
 
@@ -578,6 +586,10 @@ With `"integral"`, $x$ is the interpolation coordinate ($\log_{10} R$, or $R$
 with `interpolation="distance"`), the integral is the midpoint rule over the
 nodes, and $W = \sum_r w_r$; `"dtd"` is refused, since its end rows are not
 terms of an integral.
+
+The default is `"integral"` with `"curvature"`. A raw factor from a model
+made with rows, such as Magna's 1.35 or Yellowstone's 21.886, reproduces it
+only with `smoothing_form="rows"` and that model's operator.
 
 `"rows"` with `"dtd"` is `lininvbox`'s form: the rows $\alpha\,D^\mathsf{T}D$
 are appended to the data rows, so the penalty weight is $\alpha^2$ (479 for
@@ -625,13 +637,7 @@ the pick:
 print(result.smoothing, result.l_curve.scale)
 print(result.l_curve.table.round(4).head())
 axes = result.l_curve.plot(chosen=2 * result.smoothing)
-stiffer = invert_plateau(
-    local.table,
-    known_mw=local.known_mw,
-    smoothing=2 * result.smoothing,
-    smoothing_operator="curvature",
-    **weights,
-)
+stiffer = invert_plateau(local.table, known_mw=local.known_mw, smoothing=2 * result.smoothing)
 ```
 
 A pick at either end of the factors scanned raises a warning: widen
@@ -645,8 +651,9 @@ A pick at either end of the factors scanned raises a warning: widen
 What the operator penalises matters more than the factor. $D^\mathsf{T}D$'s
 end rows are first differences, which penalise slope, and $g$ falls with a
 slope near $-1$, so where data are few the ends are pulled flat.
-`"curvature"` penalises bends only and leaves a power law alone. Error in
-$g$, rms over the nodes, automatic pick, reported errors with a 0.1 floor:
+`"curvature"`, the default, penalises bends only and leaves a power law
+alone. Error in $g$, rms over the nodes, with `smoothing_form="rows"`, the
+automatic pick and reported errors with a 0.1 floor:
 
 | Operator | local, seed 0 | local, seed 1 | regional, seed 0 | regional, seed 1 |
 |---|---|---|---|---|
@@ -654,11 +661,15 @@ $g$, rms over the nodes, automatic pick, reported errors with a 0.1 floor:
 | `"differences"` | 0.196 | 0.210 | 0.310 | 0.263 |
 | `"curvature"` | 0.027 | 0.022 | 0.044 | 0.028 |
 
-Mw error rms was 0.011 to 0.024 under all three. On nodes evenly spaced in
-$\log_{10} R$, the default, `smoothing_coordinate="index"` and
-`"log_distance"` differ by a constant the scale absorbs, and gave the same
-results. On uneven nodes, such as after [refining](#nodes), smoothing
-against the index penalises a power law, and `"log_distance"` does not.
+Mw error rms was 0.011 to 0.024 under all three. Under the defaults (the
+integral of the squared curvature, equal weights) the same cases give 0.022,
+0.019, 0.048 and 0.018, and Mw error rms 0.011 to 0.021.
+
+With `smoothing_form="rows"`, on nodes evenly spaced in $\log_{10} R$,
+`smoothing_coordinate="index"` and `"log_distance"` differ by a constant the
+scale absorbs, and gave the same results. On uneven nodes, such as after
+[refining](#nodes), smoothing against the index penalises a power law, and
+`"log_distance"` does not.
 
 ### Nodes
 
@@ -703,19 +714,25 @@ nodes over its own distances (or `nodes_km` as a mapping) and its own
 smoothing rows at the same factor. Source and site terms are shared. Each
 group's level is fixed through events observed in another group or known
 Mw within it; a group tied to nothing is reported by the check before the
-solve. A constant that differs between groups, such as P against S in
-$K$ and radiation pattern, goes into that group's level. Site terms stay one
-per station for all groups.
+solve.
+
+Every group's $K$ comes from `constants` and `medium`, which describe S
+waves (shear velocity, radiation pattern 0.55), unless `group_constants`
+or `group_medium` gives that group its own. With `constants` alone, the
+ratio of a P group's true $K$ to the S one is the same for every event, and
+goes into that group's level of $g$. With a layered `medium` the ratio
+changes with source depth, which one level cannot take up: give the P group
+its own `group_medium` (P velocities) and `group_constants` (P radiation
+pattern).
+
+Site terms are one per station for all groups by default;
+`site_by_group=True` gives each group its own, summing to zero over that
+group's stations, with a `group` column in `result.sites` and
+`result.station_corrections(group)`.
 
 ```python
 phased = regional_network(0, phases=True)
-by_phase = invert_plateau(
-    phased.table,
-    known_mw=phased.known_mw,
-    spreading_by="phase",
-    smoothing_operator="curvature",
-    **weights,
-)
+by_phase = invert_plateau(phased.table, known_mw=phased.known_mw, spreading_by="phase")
 for phase in by_phase.groups:
     curve = by_phase.spreading[by_phase.spreading["group"] == phase]
     error = curve["log10_g"] - phased.true_log10_g(curve["distance_km"], phase)
@@ -748,8 +765,6 @@ spread = bootstrap_plateau(
     seed=0,
     known_mw=local.known_mw,
     smoothing=result.smoothing,
-    smoothing_operator="curvature",
-    **weights,
 )
 compare = spread.table("spreading").assign(analytic=result.spreading["stderr"])
 print(compare[["label", "stderr", "analytic"]].round(3).head())
@@ -938,6 +953,8 @@ magna = invert_plateau(
     nodes_km=magna_nodes,
     known_mw={f"ev{i:03d}": mw_true[i] for i in range(9)},
     smoothing=1.35,
+    smoothing_operator="dtd",
+    smoothing_form="rows",
 )
 compare = magna.spreading.assign(published=published_g["G(Rn)"])
 compare["z"] = (compare["log10_g"] - compare["published"]) / compare["stderr"]
