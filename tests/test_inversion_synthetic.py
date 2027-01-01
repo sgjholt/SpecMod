@@ -24,6 +24,8 @@ The thresholds sit about twice above what two noise seeds gave.
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -33,6 +35,7 @@ pytest.importorskip("pyproj", reason="optional extra: specmod[inversion]")
 
 from specmod.inversion import (
     UnderdeterminedError,
+    distance_nodes,
     invert_plateau,
     node_diagnostics,
     plateau_problem,
@@ -248,6 +251,94 @@ class TestSmoothing:
         dtd_result = invert_plateau(case.table, known_mw=case.known_mw, **options)
         g = _g_errors(dtd_result, case)["error"].abs()
         assert max(g.iloc[0], g.iloc[-1]) > 0.15
+
+
+class TestIntegralSmoothing:
+    """smoothing_form="integral": penalty λ² W ∫ (d²g/dx²)² dx, x = log10 R and
+    W the data's total weight Σ 1/σ². One λ then means the same smoothness
+    whatever the number of observations, their sigma or the node spacing,
+    which a raw factor on rows does not."""
+
+    OPTIONS: ClassVar[dict[str, object]] = {
+        "sigma_column": "llpsp-stderr",
+        "sigma_floor": 0.1,
+        "smoothing_operator": "curvature",
+    }
+
+    def test_the_rows_integrate_a_quadratic_exactly(self) -> None:
+        """For g = c x² on uneven nodes the rows' squares sum to the midpoint rule,
+        4c² (x[-1] + x[-2] - x[1] - x[0]) / 2, exactly."""
+        from specmod.inversion.plateau import _smoothing  # noqa: PLC0415
+
+        nodes = np.array([3.0, 5.0, 6.0, 20.0, 50.0, 400.0])
+        x = np.log10(nodes)
+        (row,) = _smoothing(
+            "g",
+            group=None,
+            nodes=nodes,
+            factor=1.0,
+            operator="curvature",
+            coordinate=None,
+            form="integral",
+        )
+        with float64():
+            values = np.asarray(row.fn({"g": 0.7 * x**2}))
+        expected = 4 * 0.7**2 * (x[-1] + x[-2] - x[1] - x[0]) / 2
+        assert float(np.sum(values**2)) == pytest.approx(expected, rel=1e-12)
+
+    def _g(self, table: pd.DataFrame, factor: float, **options: object) -> np.ndarray:
+        case = local_network(0)
+        result = invert_plateau(
+            table,
+            known_mw=case.known_mw,
+            smoothing=factor,
+            **{**self.OPTIONS, **options},  # type: ignore[arg-type]
+        )
+        return result.spreading["log10_g"].to_numpy()
+
+    def test_more_data_of_the_same_kind_changes_nothing(self) -> None:
+        """Every row twice doubles W and the data misfit together: the same λ
+        gives the same g to 1e-9. A raw factor on rows does not."""
+        table = local_network(0).table
+        doubled = pd.concat([table, table], ignore_index=True)
+        once = self._g(table, 0.0125, smoothing_form="integral")
+        twice = self._g(doubled, 0.0125, smoothing_form="integral")
+        assert twice == pytest.approx(once, abs=1e-9)
+        raw = np.abs(self._g(doubled, 150.0) - self._g(table, 150.0)).max()
+        assert raw > 1e-3
+
+    def test_refining_the_nodes_keeps_the_curve(self) -> None:
+        """With the nodes doubled (every old node kept, one added between each
+        pair), the same λ moves g at the old nodes by under 0.01 (0.002
+        measured); the raw factor by index, picked on the old nodes, moves it
+        by more than 0.015 (0.029 measured)."""
+        case = local_network(0)
+        base = distance_nodes(case.table["rhyp"])
+        fine = distance_nodes(case.table["rhyp"], 2 * base.size - 1)
+        for form, factor, bound in (("integral", 0.0125, 0.01), ("rows", 151.1, None)):
+            coarse = self._g(case.table, factor, smoothing_form=form, nodes_km=base)
+            refined = self._g(case.table, factor, smoothing_form=form, nodes_km=fine)
+            change = np.abs(refined[::2] - coarse).max()
+            if bound is None:
+                assert change > 0.015
+            else:
+                assert change < bound
+
+    def test_dtd_and_a_coordinate_are_refused(self) -> None:
+        """DᵀD's end rows are not terms of an integral, and the integral is always
+        over the interpolation coordinate: both raise."""
+        case = local_network(0, n_events=20)
+        options = {"known_mw": case.known_mw, "smoothing": 1.0}
+        with pytest.raises(ValueError, match="DᵀD"):
+            plateau_problem(case.table, smoothing_form="integral", **options)
+        with pytest.raises(ValueError, match="smoothing_coordinate"):
+            plateau_problem(
+                case.table,
+                smoothing_form="integral",
+                smoothing_operator="curvature",
+                smoothing_coordinate="log_distance",
+                **options,
+            )
 
 
 class TestPlateauErrors:

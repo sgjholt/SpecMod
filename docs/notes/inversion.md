@@ -49,6 +49,7 @@ $$\log_{10}\Omega_{ij} = \log_{10} M_{0,i} - \log_{10} K_i + g(R_{ij}) + S_j$$
 | Error bars | analytic, or `bootstrap_plateau`: whole events drawn with replacement (the default) or single observations; events of known Mw kept in every draw with their own rows redrawn | suggested, built |
 | ML anchor | `terms.value_at` fixes an interpolated curve at one distance; `anchors.hutton_boore_1987` gives $-\log_{10} A_0$ (3.0 at 100 km, 1.99 at 17 km) | suggested, built |
 | Smoothing weight | `"auto"`: the largest curvature of the log-log L-curve over 25 factors from 0.01 to 100 times `smoothing_scale`, $\sqrt{|J_g|^2/|R|^2}$, so the range follows the number of observations, their sigma, the nodes and the operator; the curve is kept for plotting; a number overrides it | James: Magna's 1.35 was picked by eye. The range from the data replaces Magna's 0.01 to 5, which left out Yellowstone's 21.9: review of PR #74 |
+| Smoothing form | `smoothing_form="rows"` (default): the factor multiplies the rows, penalty $\alpha^2\lvert Rg\rvert^2$, `lininvbox`'s convention (479 for Yellowstone's 21.886). `"integral"`: penalty $\lambda^2 W \int (g'')^2 dx$, $W = \sum 1/\sigma^2$, midpoint rule over the nodes, for `"curvature"` and `"differences"` | the Yellowstone form reproduces the published model to 5e-11; the form $\alpha\lvert Dg\rvert^2$ with the same 21.886 moves the distance correction by up to 0.115. The integral form was suggested on review of PR #74, with the raw factor kept. Magna's 1.35 scales to about 11 on Yellowstone's nodes and data ($\sqrt{N}\,h^{-1.5}$, median spacings 0.114 and 0.026); how the Magna code applied its 1.35 is not known |
 | Plateau sigma | `sigma_column` (none by default): each plateau's reported error as its sigma, with `sigma_floor` added in quadrature. All missing (Powell): a warning and equal weights. Some missing: refused, or `missing_sigma` = `"median"`, `"drop"` or `"equal"` | review of PR #74. Off by default because the reported error alone makes Mw worse (measured below); the default floor is open |
 | Site labels | `NET.STA`, from `network` and `station` or from `id`; `station_aliases` merges labels on purpose; `station_moments` looks up `NET.STA` first, then the station code | review of PR #74: codes alone merged two regional stations |
 | $g$ by group | `spreading_by`: one $g$ block per value (phase, region), own nodes and smoothing rows, source and site terms shared; a group tied to nothing is reported | review of PR #74, as an option |
@@ -124,7 +125,14 @@ Open:
 
 - the default operator: `"dtd"` as answered, or `"curvature"` on the
   numbers above;
-- a default `sigma_floor`, or one estimated from the residuals.
+- a default `sigma_floor`, or one estimated from the residuals;
+- the default smoothing form: `"rows"` (raw factor) or `"integral"`.
+
+`smoothing_form="integral"` on the same cases: the automatic λ was 0.0125
+(local) and 0.011 (regional); every row doubled left $g$ unchanged to
+$10^{-11}$, where the row form moved it by 0.008 to 0.009; the nodes doubled
+moved $g$ at the old nodes by at most 0.002, against 0.029 and 0.044 for
+rows by index and 0.009 and 0.036 for rows in log distance.
 
 ### The Magna inversion, as answered
 
