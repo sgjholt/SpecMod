@@ -21,7 +21,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import pairwise
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -139,17 +139,19 @@ class Piecewise:
 
 @dataclass(frozen=True)
 class Tabulated:
-    """A spreading curve supplied as data, interpolated in log-log space.
+    """A spreading curve supplied as data, interpolated between its points.
 
     For spreading that has no functional form — a non-parametric ``G(R)``
-    inversion, for instance. Interpolation is linear in ``log10`` of both axes,
-    the space such curves are inverted in.
+    inversion, for instance. ``log10 G`` is interpolated linearly in
+    ``log10`` distance (``interpolation="log_distance"``, the default) or in
+    distance (``"distance"``); use the one the curve was inverted with.
     """
 
     distances_km: tuple[float, ...]
     values: tuple[float, ...]
     reference_km: float = 1.0
     name: str = "tabulated"
+    interpolation: Literal["log_distance", "distance"] = "log_distance"
 
     def __post_init__(self) -> None:
         if len(self.distances_km) != len(self.values):
@@ -164,6 +166,11 @@ class Tabulated:
             raise ValueError("tabulated distances must increase")
         if np.any(d <= 0) or np.any(np.asarray(self.values) <= 0):
             raise ValueError("tabulated distances and values must be positive")
+        if self.interpolation not in ("log_distance", "distance"):
+            raise ValueError(
+                f"interpolation must be 'log_distance' or 'distance', "
+                f"got {self.interpolation!r}"
+            )
 
     @classmethod
     def from_log10(
@@ -172,6 +179,7 @@ class Tabulated:
         log10_values: Sequence[float],
         *,
         name: str = "tabulated",
+        interpolation: Literal["log_distance", "distance"] = "log_distance",
     ) -> Tabulated:
         """A table published as ``log10 G(R)``, as non-parametric inversions are.
 
@@ -183,15 +191,18 @@ class Tabulated:
             distances_km=tuple(float(d) for d in distances_km),
             values=values,
             name=name,
+            interpolation=interpolation,
         )
 
     def __call__(self, distance_km: ArrayLike) -> NDArray[np.float64]:
         r = _as_distance(distance_km)
+        nodes = np.asarray(self.distances_km, dtype=np.float64)
+        log_distance = self.interpolation == "log_distance"
         out: NDArray[np.float64] = np.power(
             10.0,
             np.interp(
-                np.log10(r),
-                np.log10(np.asarray(self.distances_km, dtype=np.float64)),
+                np.log10(r) if log_distance else r,
+                np.log10(nodes) if log_distance else nodes,
                 np.log10(np.asarray(self.values, dtype=np.float64)),
             ),
         )

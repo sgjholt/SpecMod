@@ -42,9 +42,10 @@ jobs:
       #
       # `tutorial` supplies the Jupyter kernel. `docs/conf.py` executes the
       # tutorial notebook on every build instead of trusting committed outputs,
-      # so without ipykernel the build fails on a missing kernel. Keep this list
-      # in step with `.readthedocs.yaml`, which installs the same three.
-      - run: uv pip install -e ".[docs,io,tutorial]"
+      # so without ipykernel the build fails on a missing kernel. `inversion`
+      # because autodoc imports `specmod.inversion`, which needs JAX. Keep this
+      # list in step with `.readthedocs.yaml`, which installs the same four.
+      - run: uv pip install -e ".[docs,io,tutorial,inversion]"
 
       - name: Build
         # No -W. Intersphinx resolves seven inventories over the network and

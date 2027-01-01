@@ -144,6 +144,20 @@ class TestStationCorrections:
         assert event.excluded["UU.DDD..HHT"] == "no station correction for DDD"
         assert len(event.stations) == 4
 
+    def test_a_network_and_station_key_keeps_two_networks_apart(self) -> None:
+        """RA.S01 and RC.S01 share a station code but are two stations: keyed as
+        NET.STA, each takes its own correction; a trace with no NET.STA key falls
+        back to one keyed by the code alone."""
+        table = _staged(
+            ("RA.S01..HHZ", "RC.S01..HHZ", "RB.S02..HHZ"),
+            (-6.0, -6.0, -6.0),
+            (10.0, 10.0, 10.0),
+        ).table
+        out = station_moments(
+            table, station_corrections={"RA.S01": 0.1, "RC.S01": -0.2, "S02": 0.05}
+        )
+        assert out["station_correction"].to_numpy() == pytest.approx([0.1, -0.2, 0.05])
+
     def test_two_corrections_for_one_station_are_refused(self) -> None:
         with pytest.raises(ValueError, match="'COY' has two corrections"):
             station_moments(

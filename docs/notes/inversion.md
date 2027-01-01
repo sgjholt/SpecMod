@@ -1,0 +1,210 @@
+# Spectral inversion: design
+
+The design of `specmod.inversion` and the plan for the parts not yet built.
+The usage guide is [Inverting for spreading and site terms](../inversion.md).
+
+| Part | What it solves for | Status |
+|---|---|---|
+| Framework | any sum of terms, under hard and soft constraints | built |
+| Plateau inversion (G8 of [the Magna reproduction](magna-reproduction.md)) | $\log_{10} M_0$ per event, $\log_{10} G$ at distance nodes, $S_j$ per station, from long-period plateaus | built |
+| Generalised inversion (GIT) | source, attenuation and site terms at each of many frequencies | planned |
+| 2D and 3D path terms | attenuation on a grid of cells along each path | planned |
+
+## Framework
+
+JAX, in the `inversion` extra. `specmod.inversion` is the only module that
+imports it.
+
+| Piece | Form |
+|---|---|
+| Parameters | named blocks, each a vector with a label per value |
+| Term | `fn(params, data) -> prediction`, one value per observation; the prediction is the sum of the terms |
+| Constraint | `fn(params) -> vector`; **hard** holds exactly (Lagrange multipliers), **soft** adds `vector / sigma` to the residuals |
+| Matrix | `jax.jacfwd` of the prediction and of each constraint; no term builds one |
+| Solve | `solve(misfit, algorithm)`, chosen separately (`specmod.inversion.solvers`). Misfits: least squares (default), Huber, L1, or the modeller's loss function. Algorithms: direct (default; Gauss-Newton with an exact KKT solve per step, iteratively reweighted for robust misfits), conjugate gradients, L-BFGS, Metropolis sampling, or the modeller's own through `Algorithm`/`Objective` |
+| Hard constraints per algorithm | direct: exact; L-BFGS and Metropolis: exact when linear (solved in their null space), a nonlinear one raises; conjugate gradients: refused. Never dropped |
+| Standard errors per misfit | least squares: the constrained normal matrix; Huber: Huber's asymptotic covariance; Metropolis: the samples; anything else: `nan` |
+| Least-squares uncertainty | $Z (Z^\mathsf{T} A^\mathsf{T} A Z)^{-1} Z^\mathsf{T}$, $Z$ spanning the hard constraints' null space, scaled by $\chi^2/\nu$ unless asked not to |
+| Identifiability | SVD of the stacked data, soft and hard rows at the starting values. Reports the number of free directions, the labels they move, and named uniform shifts between whole blocks. `solve()` raises on any free direction |
+| Coordinates | `Projection`, with pyproj: azimuthal equidistant on WGS84 centred on the data by default, or any projected CRS; east, north and depth in km for Voronoi cells, kriging and paths; `inverse` and `to_wkt` for results. Source-station distance and azimuth stay geodesic. Largest error against WGS84 geodesics for random pairs within 400 km of Magna: under 0.3 km centred equidistant, over 10 km for flat km-per-degree scaling (`tests/test_inversion_geo.py`) |
+| Precision | float64 inside every call, through JAX's `enable_x64` context; the caller's setting is restored |
+
+The dense Jacobian is one column per parameter. Solve times in the
+development container: about 3.5 s at Magna's size (9,965 synthetic
+observations, 657 parameters, measured once), and about 5.5 s for the
+Yellowstone problem (7,728 observations, 1,442 parameters; 276 s over 50
+solves). `smoothing="auto"` solves once per factor and once more, 26 times by default.
+
+## Plateau inversion
+
+$$\log_{10}\Omega_{ij} = \log_{10} M_{0,i} - \log_{10} K_i + g(R_{ij}) + S_j$$
+
+| Choice | Built as | Settled by |
+|---|---|---|
+| Solve | one linear least-squares solve under Lagrange constraints; no reweighting or outlier rejection | James: plain least squares. `lininvbox` does the same: one `scipy.linalg.lstsq` on the normal equations with the constraint rows |
+| Nodes | evenly spaced in $\log_{10} R$ over the data's distances, 8 per factor of ten in distance (`nodes_per_decade`), so local and regional sets get the same spacing; or `n_nodes`, or the user's | log spacing: James. The per-decade count replaces a fixed 18 (Magna's), from the review of PR #74 |
+| $g$ between nodes | linear in $\log_{10} R$ (`Tabulated` reads it back the same way); `interpolation="distance"` makes it linear in $R$ | James: the Magna inversion used an earlier version of the Yellowstone code, so linear in $R$ is likely there, not confirmed |
+| Smoothing | `"curvature"` (default): second differences of $g$. `"differences"`: first- and second-difference rows. `"dtd"`: $D^\mathsf{T}D\,g$, $D$ the first difference between neighbouring nodes, second differences inside and first differences at the ends, with the row form only. With the row form, any of them against the node index or divided by the spacing in $\log_{10} R$ (`smoothing_coordinate`) | James: curvature by default. The $D^\mathsf{T}D$ form is `lininvbox`'s, and likely Magna's 1.35, not confirmed; its end rows flatten $g$ where data are few (measured below) |
+| Node refinement | `node_diagnostics` tests the residuals for a bend between each pair of nodes and suggests a node where the data support one; it marks nodes on the line through their neighbours as removable. `with_nodes` adds and removes them. Nothing is changed without the modeller | James: nodes are log-spaced for geometric spreading; more may be needed where G(R) is complex, fewer where it changes little |
+| Error bars | analytic, or `bootstrap_plateau`: whole events drawn with replacement (the default) or single observations; events of known Mw kept in every draw with their own rows redrawn | suggested, built |
+| ML anchor | `terms.value_at` fixes an interpolated curve at one distance; `anchors.hutton_boore_1987` gives $-\log_{10} A_0$ (3.0 at 100 km, 1.99 at 17 km) | suggested, built |
+| Smoothing weight | `"auto"`: the largest curvature of the log-log L-curve over 25 factors from 0.01 to 100 times `smoothing_scale`, $\sqrt{|J_g|^2/|R|^2}$, so the range follows the number of observations, their sigma, the nodes and the operator; the curve is kept for plotting; a number overrides it | James: Magna's 1.35 was picked by eye. The range from the data replaces Magna's 0.01 to 5, which left out Yellowstone's 21.9: review of PR #74 |
+| Smoothing form | `"integral"` (default): penalty $\lambda^2 W \int (g'')^2 dx$, $W = \sum 1/\sigma^2$, midpoint rule over the nodes, for `"curvature"` and `"differences"`. `"rows"`: the factor multiplies the rows, penalty $\alpha^2\lvert Rg\rvert^2$, `lininvbox`'s convention (479 for Yellowstone's 21.886), for raw factors. The L-curve's roughness is the penalty's own norm at factor 1 | the Yellowstone form reproduces the published model to 5e-11; the form $\alpha\lvert Dg\rvert^2$ with the same 21.886 moves the distance correction by up to 0.115. James: the integral form by default, the raw factor kept. Magna's 1.35 scales to about 11 on Yellowstone's nodes and data ($\sqrt{N}\,h^{-1.5}$, median spacings 0.114 and 0.026); how the Magna code applied its 1.35 is not known |
+| Plateau sigma | `sigma_column` (none by default): each plateau's reported error as its sigma, with `sigma_floor` added in quadrature. All missing (Powell): a warning and equal weights. Some missing: refused, or `missing_sigma` = `"median"`, `"drop"` or `"equal"` | James: equal weights by default, no floor. The reported error alone makes Mw worse (measured below) |
+| Site labels | `NET.STA`, from `network` and `station` or from `id`; `station_aliases` merges labels on purpose; `station_moments` looks up `NET.STA` first, then the station code | review of PR #74: codes alone merged two regional stations |
+| $g$ by group | `spreading_by`: one $g$ block per value (phase, region), own nodes and smoothing rows, source terms shared; a group tied to nothing is reported. `site_by_group`: site terms per group, each summing to zero over its own stations. `group_constants`, `group_medium`: a group's own $K$; otherwise every group's $K$ is the S-wave one, which a layered medium makes depth-dependent relative to P | review of PR #74, as an option. James: separate site terms per group as an option, off by default |
+| $K$ | per event from a `LayeredMedium` at the source depth; `MediumConstants` otherwise, and for an event without a depth | James |
+| Constraints | events of known Mw tied through $\log_{10} M_0 = 1.5 M_w + 9.1$; $\sum S_j = 0$. Either exact or within a stated uncertainty | the Magna notes |
+
+Checked two ways:
+
+- **Synthetic Magna tables.** Plateaus generated from `DistanceCorrection.csv`
+  and `StationCorrections.csv` with Gaussian noise of 0.2 invert back within
+  the standard errors: largest $|z|$ 1.96 over the 18 nodes, misfit 0.191
+  (the guide's worked example, and `tests/test_inversion.py`). The Ω database
+  is missing (Magna open question 1), so the published tables cannot yet be
+  rebuilt from the paper's own data.
+- **The Yellowstone ML model** (`sgjholt/YPMLRecalibration`, MIT), the
+  published `YPML-model-MLi-4-Sj-5`. Its 7,728 amplitudes, with
+  $\alpha = 21.886$, four ML fixed to moment-tensor Mw, four station
+  corrections fixed and $\sum S_j = 0$, give the published distance
+  correction to $5.0\times10^{-11}$, the 20 station corrections to
+  $4.8\times10^{-11}$ and the 1,383 ML to $5.7\times10^{-11}$, the rounding
+  of the stored values (`tests/test_inversion_ypml.py`). That model
+  interpolates linearly in $R$ and smooths with $D^\mathsf{T}D$.
+
+L-curve rules on the Yellowstone data, over its 50 factors from 0.1 to 500.
+With the published model's constraints, largest curvature on log-log axes
+and `lininvbox`'s own `regularisation_optimiser` rule (smallest
+$|\Delta^2 \log_{10}$ roughness$|$) both pick 87.9; with the preliminary
+model's (no station corrections fixed), they pick 104.6 and 7.7. The
+published model used 21.9, chosen by eye.
+
+### Local and regional scale
+
+The main tests are two synthetic networks from
+`specmod.inversion.synthetic` (`tests/test_inversion_synthetic.py`): a local
+one (25 stations within 80 km, 150 events of Mw 1 to 3.5, 3 to 120 km) and a
+regional one (60 stations in four networks reaching 1,200 km with repeated
+station codes, 100 events of Mw 3 to 5.5, 10 to 1,600 km). Plateaus carry a
+reported error per row (log-normal about 0.05) and 0.1 of scatter the fits do
+not report. Yellowstone stays as one regression check.
+
+Error in $g$, rms over the nodes, automatic pick, reported errors with a 0.1
+floor:
+
+| Operator | local, seed 0 | local, seed 1 | regional, seed 0 | regional, seed 1 |
+|---|---|---|---|---|
+| `"dtd"` | 0.136 | 0.151 | 0.226 | 0.198 |
+| `"differences"` | 0.196 | 0.210 | 0.310 | 0.263 |
+| `"curvature"` | 0.027 | 0.022 | 0.044 | 0.028 |
+
+The $D^\mathsf{T}D$ and first-difference rows penalise slope, and $g$ falls
+with slope near $-1$, so the end nodes, where data are few, are pulled flat
+(0.37 off at the nearest node of the local case). Mw error rms is 0.011 to
+0.024 under all three. Index and log-distance coordinates gave identical
+results on the default, evenly log-spaced nodes.
+
+Mw error rms and the spread of error over its standard error, curvature
+smoothing:
+
+| Weights | local, seed 0 | local, seed 1 | regional, seed 0 | regional, seed 1 |
+|---|---|---|---|---|
+| reported errors alone | 0.032, 1.58 | 0.023, 1.36 | 0.017, 1.67 | 0.019, 1.55 |
+| reported errors, floor 0.1 | 0.017, 0.86 | 0.021, 0.84 | 0.011, 0.90 | 0.013, 0.99 |
+| equal | 0.018, 0.86 | 0.021, 0.89 | 0.011, 0.91 | 0.014, 1.00 |
+
+On the regional case, labelling sites by station code alone merges 60
+stations into 20: Mw error rms 0.028 against 0.017 and misfit 1.8 times, reported errors without a floor.
+
+`smoothing_scale` on the two studies: Yellowstone 4.77 (its 21.9 is 4.6 times
+it, the automatic rules' 87.9 18 times); the Magna-table synthetic 3.14
+(Magna's 1.35 is 0.43 times). Both lie inside the default range.
+
+Defaults, as James settled them: `"curvature"` with `"integral"`, equal
+weights with no floor, site terms shared across groups unless
+`site_by_group`. Under them, the same cases give $g$ error rms 0.022, 0.019
+(local, seeds 0 and 1) and 0.048, 0.018 (regional), and Mw error rms 0.011
+to 0.021.
+
+`smoothing_form="integral"` on the same cases: the automatic λ was 0.0125
+(local) and 0.011 (regional); every row doubled left $g$ unchanged to
+$10^{-11}$, where the row form moved it by 0.008 to 0.009; the nodes doubled
+moved $g$ at the old nodes by at most 0.002, against 0.029 and 0.044 for
+rows by index and 0.009 and 0.036 for rows in log distance.
+
+### The Magna inversion, as answered
+
+- **Code**: an earlier version of the Yellowstone code. A reproduction of
+  G8 uses `interpolation="distance"`, `smoothing_operator="dtd"` and
+  `smoothing=1.35`; the first two are likely, not confirmed.
+- **Selection**: exploratory checks and the event selection came first, once,
+  then the inversion; distances in km. `coverage` and `limit_per_cell` give
+  the counts and the per-cell limit. Events are not dropped to improve the fit
+  without a reason the modeller can state.
+- **Nodes**: log-spaced, for geometric spreading; the spacing is refined where
+  the data show G(R) bending (`node_diagnostics`).
+
+**Events per cell.** `limit_per_cell` keeps the events with the most
+observations in each cell of a layout: a `RegularGrid` (the default in the
+guide), evenly spaced `VoronoiCells`, or any layout, function or label
+column the modeller supplies. On the Yellowstone events, a 34 × 34 × 5 grid
+and 10 per cell repeat the published selection exactly: 1,383 events.
+
+### Least squares against Huber
+
+`studies/ypml_recalibration/robust_synthetic.py`: synthetic $\log_{10} A$
+from the published Yellowstone model at its 7,728 observations, Gaussian
+noise 0.2, then 5% of the amplitudes offset by 0.5 to 1.5 in either
+direction; inverted as the model was ($\alpha = 21.886$, four ML and four
+station corrections fixed, $\sum S_j = 0$). Root mean square error of the distance correction over the
+39 nodes, four noise draws:
+
+| Seed | clean, least squares | clean, Huber | 5% bad, least squares | 5% bad, Huber |
+|---|---|---|---|---|
+| 0 | 0.041 | 0.023 | 0.063 | 0.035 |
+| 1 | 0.060 | 0.067 | 0.047 | 0.051 |
+| 2 | 0.037 | 0.025 | 0.131 | 0.015 |
+| 3 | 0.037 | 0.020 | 0.045 | 0.022 |
+| mean | 0.044 | 0.034 | 0.072 | 0.031 |
+
+Huber halves the mean error with bad amplitudes, though not in every draw.
+Its lower error on clean data comes from the smoothing: down-weighted data
+rows give the fixed $\alpha$ more influence, and the true curve is smooth.
+With the smoothing off (the guide's bad-amplitudes example, six draws), the
+two misfits agree on clean data (0.031–0.053 against 0.032–0.056) and Huber
+wins every draw with 5% bad data (0.035–0.078 against 0.127–0.177). A
+robust misfit needs its own smoothing pick.
+
+## Generalised inversion (planned)
+
+Observations are spectral amplitudes $\log_{10} A_{ij}(f_k)$ at discrete
+frequencies:
+
+$$\log_{10} A_{ij}(f) = \log_{10} E_i(f) + \log_{10} P(R_{ij}, f) + \log_{10} Z_j(f)$$
+
+- One problem per frequency, the same terms and constraints at each, batched
+  with `jax.vmap` or solved as one block-diagonal system.
+- Path: non-parametric, nodes in distance as in the plateau inversion, with
+  $P = 1$ at a reference distance; or parametric, $G(R)\,e^{-\pi f R/(Q(f)\beta)}$.
+- Site: a reference station or the average of a reference set fixed to 1
+  (or to a known amplification), hard or soft.
+- Source: free per event and frequency, or constrained to an $\omega^2$ model
+  with the known moments, soft.
+- Method from Morasca *et al.* (2025), doi:10.1785/0220250042, from the
+  published equations. Their GITpy is GPL v3 or later and SpecMod is MIT, so
+  none of its code is read into or ported to SpecMod.
+
+## 2D and 3D path terms (planned)
+
+- Path attenuation as a field on a grid of cells; each path term integrates it
+  along the source-station ray (straight rays first).
+- Parameters grow with the grid, so the matrix is not formed:
+  `jax.linearize` gives $A v$ and `jax.linear_transpose` $A^\mathsf{T} v$, and
+  conjugate gradients solve the normal equations, with hard constraints by
+  projection.
+- Smoothing and damping as soft constraints on the grid.
+- Checkerboard recovery tests: a known alternating pattern, synthetic data
+  through the same rays, and the recovered pattern compared cell by cell.
+
+Snoke's integral method is out of scope for now.

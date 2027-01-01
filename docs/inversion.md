@@ -1,0 +1,928 @@
+# Inverting for spreading and site terms
+
+`specmod.inversion` fits a model written as a sum of terms, each a plain
+function of named parameter blocks, to many observations at once. The
+library builds the matrix by automatic differentiation, applies constraints
+written as functions, and reports which parameter combinations the data leave
+undetermined before it solves.
+
+`invert_plateau` uses it to solve for $\log_{10} G(R)$ at distance nodes and
+a correction $S_j$ per station from the long-period plateaus of many events
+([Spreading and site terms from plateaus](#spreading-and-site-terms-from-plateaus)).
+
+The module needs JAX:
+
+```bash
+pip install "specmod[inversion]"
+```
+
+The code blocks on this page run in order, in one Python session;
+`tests/test_inversion_guide.py` runs them.
+
+## A model from functions
+
+A `Problem` takes:
+
+| Argument | Contents |
+|---|---|
+| `parameters` | block name → the labels of its values |
+| `terms` | `Term(name, fn)`; `fn(params, data)` returns one value per observation |
+| `data` | numeric columns, one value per observation, as a mapping or DataFrame |
+| `observed` | the values the terms' sum predicts |
+| `sigma` | per-observation uncertainty; residuals are divided by it |
+| `constraints` | `hard(name, fn)` or `soft(name, fn, sigma)`; `fn(params)` returns a vector that should be zero |
+
+`params[name]` and `data[column]` are JAX arrays, so a term uses
+`jax.numpy`. This block makes synthetic plateaus for 40 events at 12
+stations, $\log_{10}\Omega = \log_{10} M_0 - \log_{10} K + g(R) + S$, and
+writes that model term by term. $K$ is the moment of a 1 m s plateau at 1 km,
+from `seismic_moment`:
+
+```python
+import jax.numpy as jnp
+import numpy as np
+import pandas as pd
+
+from specmod.inversion import Problem, Term, hard, soft
+from specmod.inversion.terms import codes, interpolated, roughness
+from specmod.magnitude import seismic_moment
+
+log10_k = float(np.log10(seismic_moment([1.0], [1.0]))[0])
+rng = np.random.default_rng(0)
+nodes = [1.0, 5.5, 8.0, 10.0, 13.0, 16.9, 22.0, 28.7, 37.3, 48.6, 63.3,
+         82.3, 107.1, 139.4, 181.5, 236.2, 307.4, 400.0]
+true_g = -1.1 * np.log10(nodes)
+true_site = rng.normal(0.0, 0.2, 12)
+true_site -= true_site.mean()
+true_m0 = rng.uniform(11.0, 15.0, 40)
+
+rows = []
+for i in range(40):
+    for j in rng.choice(12, 8, replace=False):
+        r = float(np.exp(rng.uniform(np.log(2.0), np.log(390.0))))
+        rows.append({"event": f"e{i:02d}", "station": f"S{j:02d}", "rhyp": r})
+table = pd.DataFrame(rows)
+event, events = codes(table["event"])
+station, stations = codes(table["station"])
+table["llpsp"] = (
+    true_m0[event]
+    - log10_k
+    + np.interp(np.log10(table["rhyp"]), np.log10(nodes), true_g)
+    + true_site[station]
+    + rng.normal(0.0, 0.1, len(table))
+)
+
+terms = [
+    Term("source", lambda p, d: p["source"][d["event"]] - log10_k),
+    Term("spreading", interpolated("spreading", nodes, "rhyp")),
+    Term("site", lambda p, d: p["site"][d["station"]]),
+]
+problem = Problem(
+    parameters={"source": events, "spreading": nodes, "site": stations},
+    terms=terms,
+    data={"event": event, "station": station, "rhyp": table["rhyp"]},
+    observed=table["llpsp"],
+)
+```
+
+`specmod.inversion.terms` has the common pieces: `codes` turns a label
+column into integer indices, `indexed(block, column)` picks one value per
+observation, and `interpolated(block, nodes, column)` interpolates node values
+linearly in $\log_{10}$ of the column.
+
+## What the data determine
+
+`Problem.check()` reports the parameter combinations that no observation or
+constraint fixes, and names uniform shifts between whole blocks that change
+no prediction:
+
+```python
+report = problem.check()
+print(report)
+assert report.free_directions == 2
+```
+
+Two independent directions are free. The report names three uniform shifts,
+any one a combination of the other two: a constant added to every `source`
+value and taken from every `spreading` value fits equally well, and so does
+one moved between `spreading` and `site`. `solve()` runs the same check and
+raises `UnderdeterminedError`, with this text, instead of returning one
+arbitrary answer.
+
+## Constraints
+
+A **hard** constraint holds exactly, through Lagrange multipliers. A **soft**
+constraint adds `fn(params) / sigma` to the residuals, so it holds within
+about `sigma`. Both are functions of the parameters:
+
+```python
+constraints = [
+    hard("one event fixed", lambda p: p["source"][:1] - true_m0[:1]),
+    hard("sites sum to zero", lambda p: jnp.sum(p["site"])[None]),
+    soft("smooth spreading", roughness("spreading", 2), sigma=1.0),
+]
+problem = Problem(
+    parameters={"source": events, "spreading": nodes, "site": stations},
+    terms=terms,
+    data={"event": event, "station": station, "rhyp": table["rhyp"]},
+    observed=table["llpsp"],
+    constraints=constraints,
+)
+assert problem.check().determined
+solution = problem.solve()
+print(solution.table("spreading").head())
+print(f"misfit {solution.misfit:.3f}, {solution.iterations} iterations")
+```
+
+`solution.parameters` and `solution.stderr` hold each block as an array;
+`solution.table(block)` gives `label`, `value` and `stderr`. The standard
+errors come from the constrained normal matrix, scaled by the misfit per
+degree of freedom; `solve(scale_covariance=False)` leaves them unscaled for
+`sigma` known in absolute terms.
+
+`roughness(block, order, coordinate)` returns first or second differences,
+between neighbouring values or divided by the spacing of `coordinate`.
+`sum_to_zero(block)` and `equal_to(block, indices, values)` cover the other
+common constraints. `value_at(block, nodes, at, value, log=)` fixes a block
+of node values, interpolated, at one position: in a local-magnitude
+inversion, $\log_{10} A = \log_{10} A_0(R) + M_L - S_j$, it anchors
+$\log_{10} A_0$ at a distance instead of fixing magnitudes.
+`anchors.hutton_boore_1987(r)` gives $-\log_{10} A_0$ of Hutton and Boore
+(1987): 3.0 at 100 km, 1.99 at 17 km.
+
+```python
+from specmod.inversion.anchors import hutton_boore_1987
+from specmod.inversion.terms import value_at
+
+anchor = hard("ML at 17 km", value_at("logA0", [5.0, 17.0, 100.0], 17.0, -hutton_boore_1987(17.0)))
+print(hutton_boore_1987([17.0, 100.0]).round(3))
+```
+
+## Nonlinear terms
+
+A term can be any differentiable function of its parameters. `solve()` takes
+Gauss-Newton steps from `initial` until the step is negligible:
+
+```python
+x = np.linspace(0.0, 5.0, 60)
+decay = Problem(
+    parameters={"amplitude": ["A"], "rate": ["k"]},
+    terms=[
+        Term("decay", lambda p, d: p["amplitude"][0] * jnp.exp(-p["rate"][0] * d["x"]))
+    ],
+    data={"x": x},
+    observed=2.0 * np.exp(-0.7 * x) + rng.normal(0.0, 0.01, x.size),
+    initial={"amplitude": 1.0, "rate": 0.3},
+)
+fit = decay.solve()
+print(fit.parameters["rate"], fit.converged)
+```
+
+`check()` on a nonlinear problem tests the linearisation at the starting
+values.
+
+## Misfit and algorithm
+
+`solve(misfit, algorithm)` chooses the two separately. The misfit is what each
+data residual costs, after standardising it to $u = (\text{observed} -
+\text{predicted}) / (\sigma \cdot \text{scale})$; soft constraints always
+cost their square.
+
+| `misfit` | Cost of $u$ | `scale` |
+|---|---|---|
+| `"least_squares"` (default), `LeastSquares()` | $u^2$ | 1 |
+| `"huber"`, `Huber(delta=1.345)` | $u^2$ within `delta`, $2\,\delta |u| - \delta^2$ beyond | estimated |
+| `"l1"`, `L1()` | $2|u|$ | estimated |
+| `CustomMisfit(fn, name=, scale=)` | `fn(u)`, differentiable, about $u^2$ near zero | given |
+
+An estimated scale is 1.4826 times the median absolute deviation of the
+least-squares residuals; `solution.scale` reports it. A robust misfit
+down-weights data rows and so strengthens every soft constraint relative to
+the data; choose a smoothing weight under the misfit it will be used with.
+
+| `algorithm` | How | Hard constraints | Standard errors |
+|---|---|---|---|
+| `"direct"` (default), `Direct()` | Gauss-Newton with an exact constrained solve per step; iteratively reweighted for misfits other than least squares | exact | least squares: normal matrix; Huber: Huber's asymptotic formula; otherwise none |
+| `"cg"`, `ConjugateGradients()` | conjugate gradients, no matrix formed; least squares only | refused | none |
+| `"lbfgs"`, `LBFGS()` | L-BFGS on the total cost, gradients by autodiff | exact if linear | none |
+| `"metropolis"`, `Metropolis(samples=, burn=, seed=)` | samples $\exp(-\text{cost}/2)$; `solution.samples` holds them | exact if linear | from the samples |
+
+"None" is `nan` in `solution.stderr`. An algorithm that cannot hold the
+problem's hard constraints raises and names them; a nonlinear hard
+constraint under `LBFGS` or `Metropolis` raises at the solution.
+`solution.method` records the pair, such as `"huber, direct"`.
+`Metropolis` samples a posterior only when `sigma` times the scale is the
+data's standard deviation, and takes `sigma` as given; the direct
+least-squares errors are scaled by the misfit per degree of freedom unless
+`solve(..., scale_covariance=False)`.
+
+```python
+from specmod.inversion import LBFGS, CustomMisfit, Metropolis
+
+line_x = np.linspace(0.0, 10.0, 80)
+line_y = 1.0 + 0.5 * line_x + rng.normal(0.0, 0.1, 80)
+line_y[::16] += 3.0  # five bad points
+line = Problem(
+    parameters={"a": ["a"], "b": ["b"]},
+    terms=[
+        Term("intercept", lambda p, d: jnp.broadcast_to(p["a"][0], d["x"].shape)),
+        Term("slope", lambda p, d: p["b"][0] * d["x"]),
+    ],
+    data={"x": line_x},
+    observed=line_y,
+    sigma=0.1,
+    constraints=[hard("intercept is 1", lambda p: p["a"] - 1.0)],
+)
+for misfit, algorithm in [
+    ("least_squares", "direct"),
+    ("huber", "direct"),
+    ("huber", LBFGS()),
+    (CustomMisfit(lambda u: jnp.log1p(u**2), name="cauchy", scale=1.0), "direct"),
+    ("least_squares", Metropolis(samples=3000, burn=1000, seed=0)),
+]:
+    fit = line.solve(misfit, algorithm)
+    print(f"{fit.method:>30}: slope {fit.parameters['b'][0]:.4f} ± {fit.stderr['b'][0]:.4f}")
+```
+
+An algorithm of your own is any object with `name`,
+`holds_hard_constraints` and `run(objective)`, returning a
+`solvers.Result(x, iterations, converged, covariance=None, samples=None)`.
+`objective` (`solvers.Objective`) gives the starting point `x0`, the
+standardised residuals, soft and hard rows, the total cost with its
+gradient, dense Jacobians and matrix-free products:
+
+```python
+from scipy.optimize import minimize
+
+from specmod.inversion.solvers import Result
+
+
+class NelderMead:
+    name = "nelder-mead"
+    holds_hard_constraints = False
+
+    def run(self, objective):
+        out = minimize(objective.loss, objective.x0, method="Nelder-Mead",
+                       options={"xatol": 1e-8, "fatol": 1e-10, "maxiter": 4000})
+        return Result(x=out.x, iterations=out.nit, converged=out.success)
+
+
+free_line = Problem(
+    parameters={"a": ["a"], "b": ["b"]},
+    terms=line.terms,
+    data={"x": line_x},
+    observed=line_y,
+    sigma=0.1,
+)
+print(free_line.solve("huber", NelderMead()).parameters)
+```
+
+## Spreading and site terms from plateaus
+
+`invert_plateau(table, ...)` solves
+
+$$\log_{10}\Omega_{ij} = \log_{10} M_{0,i} - \log_{10} K_i + g(R_{ij}) + S_j$$
+
+for event moments, $g = \log_{10} G$ at distance nodes and a site term $S_j$
+per station. $K_i$ is the moment constant of
+[How a spectrum is processed, §9](processing.md#9-moment-and-magnitude):
+one value from `MediumConstants`, or each event's own from a layered medium at
+its source depth ([The medium at the source](processing.md#the-medium-at-the-source)).
+The same code serves a local network and a regional one: distances come from
+the table, nodes follow the distances, and the smoothing range follows the
+data.
+
+`table` holds one row per event and station:
+
+| Column | Contents | Keyword |
+|---|---|---|
+| `event` | event label | `event_column` |
+| `network`, `station` | network and station codes; the site label is `NET.STA` ([Site labels](#site-labels)). Without a `station` column both come from `id` (`NET.STA.LOC.CHA`) | `network_column`, `station_column` |
+| `rhyp` | distance, km, within the nodes | `distance_column` |
+| `llpsp` | $\log_{10}\Omega$ | `plateau_column` |
+| `llpsp-stderr` | the fit's standard error of `llpsp`; read only when named ([Plateau errors](#plateau-errors)) | `sigma_column` |
+| `depth_km` | source depth, km; read only with `medium` | `depth_column` |
+| a phase or region column | one $g$ per value ([G(R) by phase or region](#gr-by-phase-or-region)) | `spreading_by` |
+
+Keyword arguments:
+
+| Argument | Default | Sets |
+|---|---|---|
+| `known_mw` | required | event label → Mw, tying $\log_{10} M_0 = 1.5\,M_w + 9.1$ |
+| `known_mw_sigma` | `None` | `None` ties exactly; a number ties within that many magnitude units |
+| `site_sum_sigma` | `None` | $\sum S_j = 0$ exactly, or within this value |
+| `nodes_km` | `None` | distance nodes for $g$; `None` spaces them evenly in $\log_{10} R$ from the shortest distance to the longest ([Nodes](#nodes)); with `spreading_by`, a mapping from group to nodes |
+| `n_nodes`, `nodes_per_decade` | `None`, 8 | the number of default nodes, or, without it, nodes per factor of ten in distance |
+| `interpolation` | `"log_distance"` | $g$ is linear in $\log_{10} R$ between nodes; `"distance"` makes it linear in $R$ |
+| `smoothing` | `"auto"` | the factor $\alpha$ of [The penalty](#the-penalty); `"auto"` picks it from an L-curve ([Choosing the smoothing](#choosing-the-smoothing)), a number sets it, `0` turns smoothing off |
+| `smoothing_factors` | `None` | the factors `"auto"` scans; `None` scans 0.01 to 100 times `smoothing_scale` |
+| `smoothing_operator` | `"curvature"` | what is penalised: `"curvature"`, second differences of $g$; `"differences"`, first and second differences, as separate rows; `"dtd"`, $D^\mathsf{T}D\,g$ with $D$ the first difference between neighbouring nodes (second differences inside, first differences at the two ends), with `smoothing_form="rows"` only. The penalty for each is in [The penalty](#the-penalty) |
+| `smoothing_coordinate` | `None` | with `smoothing_form="rows"` only: differences between neighbouring nodes (`None` or `"index"`), or divided by the node spacing in $\log_{10} R$ (`"log_distance"`) |
+| `smoothing_form` | `"integral"` | `"integral"`: the factor is a smoothness that means the same for any number of observations, sigma or node spacing. `"rows"`: the factor multiplies the rows, as `lininvbox` does, for reproducing a model made with a raw factor |
+| `sigma_column`, `missing_sigma`, `sigma_floor` | `None`, `"raise"`, 0 | each plateau's sigma ([Plateau errors](#plateau-errors)) |
+| `network_column`, `station_aliases` | `"network"`, `None` | the site labels ([Site labels](#site-labels)) |
+| `spreading_by` | `None` | a column; one $g$ per value ([G(R) by phase or region](#gr-by-phase-or-region)) |
+| `site_by_group` | `False` | with `spreading_by`, site terms per group, each summing to zero over its own stations |
+| `group_constants`, `group_medium` | `None` | with `spreading_by`, group → `MediumConstants` or `LayeredMedium` for that group's $K$; other groups take `constants` and `medium` |
+| `constants` | `MediumConstants()` | $K$, and the radiation pattern, free surface and reference distance with `medium` |
+| `medium`, `depth_column` | `None`, `"depth_km"` | a `LayeredMedium` giving density and velocity at each event's depth; an event without a depth takes `constants` |
+| `terms`, `constraints` | none | added to the built-in ones |
+| `misfit`, `algorithm` | `"least_squares"`, `"direct"` | passed to `solve` ([Misfit and algorithm](#misfit-and-algorithm)), for the L-curve scan too |
+
+### Synthetic networks
+
+`specmod.inversion.synthetic` builds tables with a known answer, to try a
+set-up before using it on data. `synthetic_plateaus(events, stations,
+log10_g, ...)` predicts every event-station plateau, with the hypocentral
+distance from the WGS84 geodesic, and adds a reported error per plateau
+(log-normal about `stderr_median`, 0.05) and scatter the fit does not report
+(`scatter`, 0.1). Two complete cases:
+
+| Case | Stations | Events | Distances | $G(R)$ | Known Mw |
+|---|---|---|---|---|---|
+| `local_network(seed)` | 25 in networks LA and LB, within 80 km | 150, Mw 1 to 3.5, 2 to 15 km deep | 3 to 120 km | $R^{-1.1}$ to 40 km, $R^{-0.3}$ to 70 km, $R^{-0.9}$ beyond | 6 |
+| `regional_network(seed)` | 60 in networks RA to RD, within 1,200 km, codes `S01`, `S02`... in each | 100, Mw 3 to 5.5, 5 to 25 km deep | 10 to 1,600 km | $R^{-1}$ to 100 km, $R^{-0.5}$ beyond | 8 |
+
+Smaller events are recorded only nearer. `regional_network(phases=True)` has
+an S and a P row for every pair. Each returns a `Synthetic` with the `table`,
+the true `events` and `stations`, `true_log10_g(distance_km)` and the
+`known_mw` mapping.
+
+```python
+from specmod.inversion import invert_plateau
+from specmod.inversion.synthetic import local_network, regional_network
+
+local = local_network(0)
+print(local.table[["event", "network", "station", "rhyp", "llpsp", "llpsp-stderr"]].head())
+result = invert_plateau(local.table, known_mw=local.known_mw)
+print(result.spreading.head())
+print(result.sites.head())
+print(result.events.head())
+```
+
+`result.spreading` has `distance_km`, `log10_g` and `stderr`;
+`result.sites` has `station` (the site label), `correction`, `stderr` and
+`n`; `result.events` has `event`, `log10_m0`, `mw`, `stderr` (of
+$\log_{10} M_0$), `mw_stderr`, `n` and `medium`, where that event's $K$ came
+from. `result.observations` has each row's `residual` and `sigma`.
+
+Against the truth, for the events not given as known:
+
+```python
+back = result.events.merge(local.events[["event", "mw"]], on="event", suffixes=("", "_true"))
+unknown = back[~back["event"].isin(local.known_mw)]
+error = unknown["mw"] - unknown["mw_true"]
+g_error = result.spreading["log10_g"] - local.true_log10_g(result.spreading["distance_km"])
+print(f"Mw error {np.sqrt(np.mean(error**2)):.3f} rms, error / mw_stderr spread {(error / unknown['mw_stderr']).std():.2f}")
+print(f"g error {np.sqrt(np.mean(g_error**2)):.3f} rms")
+```
+
+The results plug into [station and event Mw](magnitudes.md):
+`result.spreading_model()` is a `Tabulated` spreading model, interpolated as
+$g$ was inverted, and `result.station_corrections()` maps each site label to
+its correction. A trace `NET.STA.LOC.CHA` takes its `NET.STA` correction, or
+one keyed by the station code alone. On the regional case:
+
+```python
+from types import SimpleNamespace
+
+from specmod.magnitude import event_magnitude
+
+regional = regional_network(0)
+far = invert_plateau(regional.table, known_mw=regional.known_mw)
+label = next(e for e in regional.events["event"] if e not in regional.known_mw)
+one = regional.table[regional.table["event"] == label]
+mw = event_magnitude(
+    SimpleNamespace(table=one, contributing=()),
+    spreading=far.spreading_model(),
+    station_corrections=far.station_corrections(),
+)
+print(label, round(mw.value, 3), round(float(regional.events.set_index("event")["mw"][label]), 3))
+```
+
+### Plateau errors
+
+`sigma_column` names a column of each plateau's standard error, used as its
+sigma. A SpecMod fit table has it as `llpsp-stderr`; a fit that estimates no
+covariance, such as Powell's, leaves it empty.
+
+| Case | What happens |
+|---|---|
+| `sigma_column=None` (default), or the column absent | every plateau weighs the same; standard errors are scaled by the residuals' scatter |
+| every value missing | a warning, then as above |
+| some missing | `ValueError`, unless `missing_sigma` is `"median"` (the median of the others), `"drop"` (those rows left out) or `"equal"` (the column ignored) |
+
+A fit's standard error covers the spectral fit only, not the radiation
+pattern or the path, which scatter plateaus the fit cannot see.
+`sigma_floor` adds a constant in quadrature, $\sqrt{e^2 + f^2}$:
+
+```python
+weighted = invert_plateau(
+    local.table, known_mw=local.known_mw, sigma_column="llpsp-stderr", sigma_floor=0.1
+)
+print(weighted.observations["sigma"].describe().round(3))
+```
+
+On the two synthetic cases (0.1 of unreported scatter, curvature smoothing),
+Mw error rms and the spread of error over `mw_stderr`:
+
+| Weights | local, seed 0 | local, seed 1 | regional, seed 0 | regional, seed 1 |
+|---|---|---|---|---|
+| reported errors alone | 0.032, 1.58 | 0.023, 1.36 | 0.017, 1.67 | 0.019, 1.55 |
+| reported errors, floor 0.1 | 0.017, 0.86 | 0.021, 0.84 | 0.011, 0.90 | 0.013, 0.99 |
+| equal | 0.018, 0.86 | 0.021, 0.89 | 0.011, 0.91 | 0.014, 1.00 |
+
+Weighting by the reported errors alone trusts the precise fits beyond the
+scatter they leave out: Mw comes back worse and its error bars too small.
+With the floor, or with equal weights (the default), the error bars match
+the errors.
+
+### Site labels
+
+Each row's site is `NET.STA`: the `network` and `station` columns, or the
+first two parts of `id`. Stations of the same code in two networks, common
+at regional scale, keep separate site terms. `network_column=None` uses the
+station code alone. `station_aliases` maps a label to another to merge two
+on purpose, such as a station renamed or moved a few metres:
+
+```python
+from specmod.inversion import plateau_problem
+
+merged, rows = plateau_problem(
+    local.table,
+    known_mw=local.known_mw,
+    smoothing=1.0,
+    station_aliases={"LB.S01": "LA.S01"},
+)
+print(len(result.sites), "sites apart,", len(merged.labels["site"]), "with LB.S01 merged")
+```
+
+### What the data cover
+
+`coverage(table, nodes_km)` counts, before inverting:
+
+| Attribute | Rows | Columns |
+|---|---|---|
+| `by_node` | one per interval between neighbouring nodes | `low_km`, `high_km`, `observations`, `events`, `stations` |
+| `by_station` | one per station | `station`, `observations`, `events`, `min_km`, `max_km` |
+| `by_event` | one per event | `event`, `observations`, `stations`, `min_km`, `max_km` |
+| `groups` | one per set of events and stations linked by shared observations | `(events, stations)` |
+
+`connected` is `False` when the stations fall into groups that share no
+event; their corrections then have no common level. `empty_intervals` lists
+intervals no observation reaches. `plot_coverage` draws the distances with the
+nodes marked, and `distance_nodes(distances)` returns the default nodes.
+
+```python
+import matplotlib
+
+matplotlib.use("Agg")
+
+from specmod.inversion import coverage, distance_nodes, plot_coverage
+
+local_nodes = distance_nodes(local.table["rhyp"])
+report = coverage(local.table, local_nodes)
+print(report.by_node.head())
+print(report.connected, len(report.empty_intervals))
+print(local_nodes.round(1))
+figure = plot_coverage(local.table, local_nodes)
+```
+
+### Events per cell
+
+A swarm can supply most of a data set's events from one place.
+`limit_per_cell(table, cells, per_cell)` keeps, in each cell, the
+`per_cell` events with the most rows in `table` (or the highest value of a
+`rank` column), and returns a `CellSelection`: `table` with only those
+events' rows, and `events` with each event's `cell`, `rank` and `kept`.
+
+| `cells` | Cells |
+|---|---|
+| `RegularGrid(edges)` | between consecutive edges on each axis, `(low, high]`; `RegularGrid.from_bounds(bounds, edges)` and `RegularGrid.spanning(points, cells)` build one |
+| `VoronoiCells(seeds, projection=)` | the nearest seed, by Euclidean distance in km; `VoronoiCells.even_over(lon, lat, n, depth_km=, seed=)` places `n` seeds for cells of about equal size (Lloyd's algorithm) over longitudes and latitudes, in a projection it keeps; `VoronoiCells.even(bounds, n)` and `VoronoiCells.random(bounds, n)` take bounds already in km |
+| any object with `assign(points)` | the labels it returns, `-1` for outside |
+| a function of the points | the labels it returns |
+| a column name | the labels already in that column |
+
+Each event's coordinates are its first row's `coordinates` columns, by
+default `longitude`, `latitude` and `depth_km`. Events in `keep` stay
+whatever their cell; events outside the layout are dropped unless
+`outside="keep"`.
+
+A `RegularGrid` takes the coordinates as they are, so a grid in degrees of
+longitude and latitude and km of depth works directly. Voronoi cells
+measure distance, so they work in km: cells from `even_over` carry their
+[projection](#projections) and `limit_per_cell` projects longitude and
+latitude before assigning. Voronoi cells without one refuse coordinates named
+as longitude and latitude, and warn when values look like degrees.
+
+```python
+from specmod.inversion import RegularGrid, VoronoiCells, limit_per_cell
+
+located = local.table.merge(local.events[["event", "longitude", "latitude"]], on="event")
+first = located.groupby("event").first()
+grid = RegularGrid.spanning(first[["longitude", "latitude", "depth_km"]].to_numpy(), [4, 4, 2])
+selection = limit_per_cell(located, grid, 5, keep=list(local.known_mw), outside="keep")
+print(selection.events["kept"].sum(), "of", len(selection.events), "events kept")
+
+voronoi = VoronoiCells.even_over(first["longitude"], first["latitude"], 9, depth_km=first["depth_km"], seed=0)
+thinned = limit_per_cell(located, voronoi, 5)
+print(thinned.events.groupby("cell")["kept"].sum().max())
+```
+
+### Projections
+
+`Projection` converts longitude and latitude on WGS84 to east and north in km,
+and back, with pyproj. `Projection.centred_on(lon, lat)` is the default: an
+azimuthal equidistant projection centred on the points, whose distances
+stay within a fraction of a km of the geodesic over a few hundred km.
+`Projection(crs)` takes any projected CRS pyproj accepts, such as
+`"EPSG:32612"` (UTM 12N); a geographic CRS is refused. `points(lon, lat,
+depth_km)` stacks east, north and depth for layouts; `inverse(east, north)`
+converts results back; `to_wkt()` gives the CRS to store with them.
+Source-to-station distances and azimuths stay geodesic
+(`geodesic_distance_km`, and `preprocess.with_distance`), since a
+projection's grid north is not true north away from its centre.
+
+```python
+from specmod.inversion import Projection, geodesic_distance_km
+
+stations = regional.stations
+centred = Projection.centred_on(stations["longitude"], stations["latitude"])
+east, north = centred.forward(stations["longitude"][:2], stations["latitude"][:2])
+projected = float(np.hypot(east[1] - east[0], north[1] - north[0]))
+lon, lat = stations["longitude"], stations["latitude"]
+geodesic = float(geodesic_distance_km(lon[0], lat[0], lon[1], lat[1]))
+print(f"{projected:.3f} km projected, {geodesic:.3f} km geodesic")
+print(centred.inverse(east, north))
+```
+
+### Choosing the smoothing
+
+With `smoothing="auto"`, `invert_plateau` solves once per factor and keeps
+the factor where the L-curve, $\log_{10}$ mean square residual against
+$\log_{10}$ roughness, bends most. Roughness is the norm of what the penalty
+measures, without the factor: $\sqrt{\int (g'')^2\,dx}$ under the defaults,
+$\lvert D^\mathsf{T}D\,g\rvert$ for `"dtd"` rows, and so on ([The
+penalty](#the-penalty)).
+
+#### The penalty
+
+The least-squares cost is the weighted data misfit plus a penalty on $g$.
+With factor $\alpha$ (`smoothing`) and weights $w_r = 1/\sigma_r^2$:
+
+| `smoothing_form` | `smoothing_operator` | Cost |
+|---|---|---|
+| `"rows"` | `"dtd"` | $\sum_r w_r\,e_r^2 + \alpha^2\,\lvert D^\mathsf{T}D\,g\rvert^2$ |
+| `"rows"` | `"curvature"` | $\sum_r w_r\,e_r^2 + \alpha^2 \sum_i (\Delta^2 g)_i^2$ |
+| `"rows"` | `"differences"` | $\sum_r w_r\,e_r^2 + \alpha^2 \left[\sum_i (\Delta g)_i^2 + \sum_i (\Delta^2 g)_i^2\right]$ |
+| `"integral"` | `"curvature"` | $\sum_r w_r\,e_r^2 + \alpha^2\,W \int (g'')^2\,dx$ |
+| `"integral"` | `"differences"` | $\sum_r w_r\,e_r^2 + \alpha^2\,W \int \left[(g')^2 + (g'')^2\right] dx$ |
+
+$e_r$ is observed minus predicted $\log_{10}\Omega$. With `"rows"`, $D$,
+$\Delta$ and $\Delta^2$ are taken between neighbouring nodes, or divided by
+their spacing in $\log_{10} R$ with `smoothing_coordinate="log_distance"`.
+With `"integral"`, $x$ is the interpolation coordinate ($\log_{10} R$, or $R$
+with `interpolation="distance"`), the integral is the midpoint rule over the
+nodes, and $W = \sum_r w_r$; `"dtd"` is refused, since its end rows are not
+terms of an integral.
+
+The default is `"integral"` with `"curvature"`. A raw factor from a model
+made with rows, such as Magna's 1.35 or Yellowstone's 21.886, reproduces it
+only with `smoothing_form="rows"` and that model's operator.
+
+`"rows"` with `"dtd"` is `lininvbox`'s form: the rows $\alpha\,D^\mathsf{T}D$
+are appended to the data rows, so the penalty weight is $\alpha^2$ (479 for
+the Yellowstone model's 21.886). A factor written for the penalty
+$\alpha\,\lvert D g\rvert^2$ added to $G^\mathsf{T}G$ is a different number: on
+the Yellowstone problem, 21.886 in that form moves the distance correction
+by up to 0.115, while this form gives the published values to $5\times10^{-11}$.
+
+With `"rows"`, the same $\alpha$ smooths less on more data and more on denser
+nodes: for a given curvature the penalty scales as $\alpha^2 h^3$ against
+a misfit that grows with the number of observations $N$, so equal smoothness
+needs $\alpha \propto \sqrt{N}\,h^{-1.5}$, $h$ the node spacing. Magna's 1.35,
+on 18 nodes of median spacing 0.114 in $\log_{10} R$ and about 10,700
+observations, is about 11 on Yellowstone's 39 nodes of median spacing 0.026
+and 7,728 observations; neither set of nodes is evenly spaced, so the
+conversion is rough. With `"integral"` one value carries: on the two
+synthetic cases, with reported errors and a 0.1 floor, the automatic pick was
+0.0125 (local) and 0.011 (regional), and with equal weights 0.018 and 0.011;
+doubling every row left $g$ unchanged to $10^{-11}$; and doubling the nodes
+moved $g$ at the old nodes by at most 0.002, against 0.009 to 0.044 for the
+`"rows"` forms at a fixed factor.
+
+#### The factors scanned
+
+The factors scanned follow the data. `smoothing_scale(table, **options)` is
+the factor at which the smoothing rows weigh as much on $g$ as the data:
+$\sqrt{|J_g|^2 / |R|^2}$, with $J_g$ the weighted data rows' derivatives with
+respect to $g$ and $R$ the smoothing rows at factor 1. It grows with the
+square root of the number of observations, falls as their sigma grows, and
+changes with the nodes and the operator. `smoothing_factors=None` scans 25
+factors from 0.01 to 100 times it (`SMOOTHING_SPAN`). The scale places the
+scan; it is not a unit of smoothness, since it balances the operator's size
+rather than a smooth curve's. For reference, the Yellowstone problem's scale
+is 4.77 (its 21.9 is
+4.6 times it, and the automatic rules' 87.9 is 18 times), and the Magna-table
+synthetic's is 3.14 (Magna's 1.35 is 0.43 times).
+
+#### The pick
+
+`result.l_curve` holds the curve (`table`: `smoothing`, `relative`, `mse`,
+`misfit`, `roughness`), the `pick` and the `scale`. Automatic rules of this
+kind disagree on real data, so plot the curve and pass a number to override
+the pick:
+
+```python
+print(result.smoothing, result.l_curve.scale)
+print(result.l_curve.table.round(4).head())
+axes = result.l_curve.plot(chosen=2 * result.smoothing)
+stiffer = invert_plateau(local.table, known_mw=local.known_mw, smoothing=2 * result.smoothing)
+```
+
+A pick at either end of the factors scanned raises a warning: widen
+`smoothing_factors` or choose by eye. `scan_smoothing(table, factors,
+**options)` returns the same `LCurve` without the final solve;
+`pick_smoothing(curve_table)` applies the rule to any table with
+`smoothing`, `mse` and `roughness`.
+
+#### The operator
+
+What the operator penalises matters more than the factor. $D^\mathsf{T}D$'s
+end rows are first differences, which penalise slope, and $g$ falls with a
+slope near $-1$, so where data are few the ends are pulled flat.
+`"curvature"`, the default, penalises bends only and leaves a power law
+alone. Error in $g$, rms over the nodes, with `smoothing_form="rows"`, the
+automatic pick and reported errors with a 0.1 floor:
+
+| Operator | local, seed 0 | local, seed 1 | regional, seed 0 | regional, seed 1 |
+|---|---|---|---|---|
+| `"dtd"` | 0.136 | 0.151 | 0.226 | 0.198 |
+| `"differences"` | 0.196 | 0.210 | 0.310 | 0.263 |
+| `"curvature"` | 0.027 | 0.022 | 0.044 | 0.028 |
+
+Mw error rms was 0.011 to 0.024 under all three. Under the defaults (the
+integral of the squared curvature, equal weights) the same cases give 0.022,
+0.019, 0.048 and 0.018, and Mw error rms 0.011 to 0.021.
+
+With `smoothing_form="rows"`, on nodes evenly spaced in $\log_{10} R$,
+`smoothing_coordinate="index"` and `"log_distance"` differ by a constant the
+scale absorbs, and gave the same results. On uneven nodes, such as after
+[refining](#nodes), smoothing against the index penalises a power law, and
+`"log_distance"` does not.
+
+### Nodes
+
+By default the nodes are evenly spaced in $\log_{10} R$, 8 per factor of ten
+in distance (`nodes_per_decade`), from the shortest distance to the longest,
+so a local and a regional network get the same spacing: 14 nodes for the
+local case's 3 to 117 km, 19 for the regional case's 11 to 1,584 km.
+`n_nodes` sets a count instead, and `nodes_km` the nodes themselves.
+
+`node_diagnostics(result)` returns two tables for the modeller to act on;
+nothing is changed automatically.
+
+| Table | Rows | Columns |
+|---|---|---|
+| intervals | one per interval between nodes | `low_km`, `high_km`, `observations`, `bend`, `bend_t`, `split_km` |
+| nodes | one per node | `distance_km`, `off_line`, `off_line_z`, `removable` |
+
+Between two nodes $g$ is a straight line. A curve that bends there leaves a
+bump in the residuals across the interval: `bend` is $c$ in
+$\text{residual} = a + b\,t + c\,t(1-t)$, $t$ the position across the
+interval, and `bend_t` its t-value. `split_km` is the interval's middle where
+`|bend_t|` exceeds `threshold` (3) with at least `min_observations` (20).
+`off_line` is a node's value minus the line through its neighbours;
+`removable` marks interior nodes within one standard error of that line.
+`with_nodes(nodes, add=, remove=)` applies the changes chosen. With
+`spreading_by`, both tables have a `group` column.
+
+```python
+from specmod.inversion import node_diagnostics, with_nodes
+
+intervals, node_table = node_diagnostics(result)
+print(intervals[["low_km", "high_km", "observations", "bend_t", "split_km"]].round(2))
+print(node_table[["distance_km", "off_line_z", "removable"]].round(2).head())
+refined = with_nodes(result.spreading["distance_km"], add=intervals["split_km"])
+```
+
+### G(R) by phase or region
+
+`spreading_by` names a column, such as the phase or a region label set for
+each path; each value gets its own $g$ block, `"spreading:<value>"`, with
+nodes over its own distances (or `nodes_km` as a mapping) and its own
+smoothing rows at the same factor. Source and site terms are shared. Each
+group's level is fixed through events observed in another group or known
+Mw within it; a group tied to nothing is reported by the check before the
+solve.
+
+Every group's $K$ comes from `constants` and `medium`, which describe S
+waves (shear velocity, radiation pattern 0.55), unless `group_constants`
+or `group_medium` gives that group its own. With `constants` alone, the
+ratio of a P group's true $K$ to the S one is the same for every event, and
+goes into that group's level of $g$. With a layered `medium` the ratio
+changes with source depth, which one level cannot take up: give the P group
+its own `group_medium` (P velocities) and `group_constants` (P radiation
+pattern).
+
+Site terms are one per station for all groups by default;
+`site_by_group=True` gives each group its own, summing to zero over that
+group's stations, with a `group` column in `result.sites` and
+`result.station_corrections(group)`.
+
+```python
+phased = regional_network(0, phases=True)
+by_phase = invert_plateau(phased.table, known_mw=phased.known_mw, spreading_by="phase")
+for phase in by_phase.groups:
+    curve = by_phase.spreading[by_phase.spreading["group"] == phase]
+    error = curve["log10_g"] - phased.true_log10_g(curve["distance_km"], phase)
+    print(phase, f"g error {np.sqrt(np.mean(error**2)):.3f} rms")
+p_model = by_phase.spreading_model("P")
+```
+
+`result.groups` lists the groups, `spreading_model(group)` reads one back,
+and `observations` carries each row's `group`.
+
+### Bootstrap error bars
+
+`bootstrap_plateau(table, draws=200, resample="event", **options)` inverts
+`draws` copies of the table drawn with replacement, whole events at a time
+(`resample="event"`) or single observations (`"row"`), and returns each
+parameter's spread over the draws. Events of known Mw are in every draw, with
+their own observations drawn again. `smoothing="auto"` is picked once, on all
+the data. Each draw is solved as weights on the original observations (the
+number of times each was drawn), so every draw reuses JAX's compiled
+operations. The spread needs no formula, so it serves any misfit and
+algorithm. `bootstrap(solve, table, ...)` does the same for any problem,
+given a function that builds and solves it for one draw.
+
+```python
+from specmod.inversion import bootstrap_plateau
+
+spread = bootstrap_plateau(
+    local.table,
+    draws=30,
+    seed=0,
+    known_mw=local.known_mw,
+    smoothing=result.smoothing,
+)
+compare = spread.table("spreading").assign(analytic=result.spreading["stderr"])
+print(compare[["label", "stderr", "analytic"]].round(3).head())
+```
+
+## Worked example: Magna's published G(R) and station corrections
+
+Plateaus generated from the Magna paper's $G(R)$ (Table S3,
+`DistanceCorrection.csv`) and station corrections (Table S4,
+`StationCorrections.csv`), with Gaussian noise of 0.2, invert back to those
+tables. This block needs a source checkout, where the tables are committed
+under `studies/magna_2020/reference/`:
+
+```python
+from pathlib import Path
+
+import specmod
+from specmod.magnitude import seismic_moment
+
+reference = Path(specmod.__file__).resolve().parents[2] / "studies/magna_2020/reference"
+published_g = pd.read_csv(reference / "DistanceCorrection.csv")
+published_s = pd.read_csv(reference / "StationCorrections.csv", encoding="utf-8-sig")
+magna_nodes = published_g["Rn[km]"].to_numpy()
+codes_s = [code.split("/")[0] for code in published_s["Station"]]
+site = published_s["Sj"].to_numpy() - published_s["Sj"].mean()
+
+rng = np.random.default_rng(1)
+mw_true = rng.uniform(1.0, 4.0, 250)
+rows = []
+for i in range(250):
+    for j in rng.choice(len(codes_s), int(rng.integers(8, 30)), replace=False):
+        r = float(np.exp(rng.uniform(np.log(1.2), np.log(399.0))))
+        rows.append({"event": f"ev{i:03d}", "station": codes_s[j], "rhyp": r, "j": j, "i": i})
+synthetic = pd.DataFrame(rows)
+synthetic["llpsp"] = (
+    1.5 * mw_true[synthetic["i"]] + 9.1 - log10_k
+    + np.interp(np.log10(synthetic["rhyp"]), np.log10(magna_nodes), published_g["G(Rn)"])
+    + site[synthetic["j"]]
+    + rng.normal(0.0, 0.2, len(synthetic))
+)
+
+magna = invert_plateau(
+    synthetic,
+    nodes_km=magna_nodes,
+    known_mw={f"ev{i:03d}": mw_true[i] for i in range(9)},
+    smoothing=1.35,
+    smoothing_operator="dtd",
+    smoothing_form="rows",
+)
+compare = magna.spreading.assign(published=published_g["G(Rn)"])
+compare["z"] = (compare["log10_g"] - compare["published"]) / compare["stderr"]
+print(compare.round(3))
+print(f"largest |z| {compare['z'].abs().max():.2f}, misfit {magna.solution.misfit:.3f}")
+assert compare["z"].abs().max() < 4
+```
+
+Every node comes back within its standard errors of the published value,
+and the misfit equals the noise.
+
+## Worked example: the Yellowstone ML model
+
+The Yellowstone ML recalibration inverted 7,728 amplitudes for a distance
+correction at 39 nodes, an ML per event and a correction per station, with
+four ML fixed to moment-tensor Mw, four station corrections fixed and the
+corrections summing to zero. Its
+amplitudes and published model are committed under
+`studies/ypml_recalibration/reference/` (MIT licence; the README there gives
+the source and hashes). Written as terms and constraints here, the same
+problem gives the published model to the ten decimal places it was stored to.
+The events it used are the 10 with the most amplitudes in each cell of a
+grid over longitude, latitude and depth, plus the events with moment
+tensors; `limit_per_cell` repeats that selection from `events.csv`:
+
+```python
+import json
+
+from specmod.inversion.terms import dtd
+
+ypml_dir = Path(specmod.__file__).resolve().parents[2] / "studies/ypml_recalibration/reference"
+amplitudes = pd.read_csv(ypml_dir / "amplitudes.csv")
+published = json.loads((ypml_dir / "model.json").read_text())
+ypml_nodes = np.asarray(published["nodes_km"], dtype=float)
+event, events = codes(amplitudes["Evid"].astype(str), labels=list(published["MLi"]))
+station, stations = codes(amplitudes["Net"] + "." + amplitudes["Sta"], labels=list(published["Sj"]))
+fixed = np.array([events.index(e) for e in published["MLi_constraints"]])
+fixed_ml = np.array(list(published["MLi_constraints"].values()))
+fixed_sj = {k: v for k, v in published["Sj_constraints"].items() if k != "SUM"}
+sj_index = np.array([stations.index(s) for s in fixed_sj])
+sj_value = np.array(list(fixed_sj.values()))
+
+ypml = Problem(
+    parameters={"logA0n": ypml_nodes.tolist(), "MLi": events, "Sj": stations},
+    terms=[
+        Term("distance", interpolated("logA0n", ypml_nodes, "r", log=False)),
+        Term("magnitude", lambda p, d: p["MLi"][d["event"]]),
+        Term("station", lambda p, d: -p["Sj"][d["station"]]),
+    ],
+    data={"r": amplitudes["Rhyp"], "event": event, "station": station},
+    observed=np.log10(amplitudes["halfAmpH"]),
+    constraints=[
+        hard("Sj sum", lambda p: jnp.sum(p["Sj"])[None]),
+        hard("known ML", lambda p: p["MLi"][fixed] - fixed_ml),
+        hard("known Sj", lambda p: p["Sj"][sj_index] - sj_value),
+        soft("smoothing", dtd("logA0n"), sigma=1.0 / published["alpha"]),
+    ],
+).solve()
+difference = np.abs(ypml.parameters["logA0n"] - np.asarray(published["logA0n"])).max()
+
+located_events = pd.read_csv(ypml_dir / "events.csv")
+moment_tensor_events = [
+    50212935, 50277270, 50315205, 50357770, 50396715, 50398395,
+    50443920, 50443120, 60026297, 60071202, 60203137, 60217692,
+]
+chosen_events = limit_per_cell(
+    located_events,
+    RegularGrid.from_bounds([(-113.5, -109.0), (43.7, 45.7), (0.0, 25.0)], [35, 35, 6]),
+    10,
+    event_column="Evid",
+    coordinates=("EqLon", "EqLat", "EqDep"),
+    rank="Namps",
+    keep=moment_tensor_events,
+    outside="keep",
+)
+assert set(chosen_events.table["Evid"]) == set(amplitudes["Evid"])
+print(f"largest difference from the published distance correction: {difference:.1e}")
+assert difference < 1e-9
+```
+
+## Worked example: bad amplitudes
+
+Five per cent of the synthetic plateaus from
+[A model from functions](#a-model-from-functions) are made bad, offset by 1
+to 2 in $\log_{10}\Omega$. Without smoothing, so only the misfit differs,
+least squares and Huber give about the same $g$ on the clean data, and Huber
+is closer to the truth on the bad:
+
+```python
+known = {"e00": (true_m0[0] - 9.1) / 1.5, "e01": (true_m0[1] - 9.1) / 1.5}
+bad_rows = rng.random(len(table)) < 0.05
+offsets = rng.choice([-1.0, 1.0], len(table)) * rng.uniform(1.0, 2.0, len(table))
+damaged = table.assign(llpsp=table["llpsp"] + np.where(bad_rows, offsets, 0.0))
+
+errors = {}
+for label, data in [("clean", table), ("5% bad", damaged)]:
+    for misfit in ["least_squares", "huber"]:
+        fit = invert_plateau(data, nodes_km=nodes, known_mw=known, smoothing=0, misfit=misfit)
+        errors[label, misfit] = float(np.sqrt(np.mean((fit.spreading["log10_g"] - true_g) ** 2)))
+        print(f"{label:>7}, {misfit:>13}: error in g {errors[label, misfit]:.3f}")
+assert errors["5% bad", "huber"] < errors["5% bad", "least_squares"]
+```
+
+`studies/ypml_recalibration/robust_synthetic.py` runs the same comparison on
+the 7,728 Yellowstone observations.
+
+## Precision and size
+
+Every call into JAX runs with 64-bit floats enabled, and the caller's
+setting is restored afterwards. The Jacobian is formed densely, one column
+per parameter: the Yellowstone problem above has 1,442 parameters and 7,728
+observations.
