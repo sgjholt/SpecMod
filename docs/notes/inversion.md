@@ -33,7 +33,7 @@ The dense Jacobian is one column per parameter. Solve times in the
 development container: about 3.5 s at Magna's size (9,965 synthetic
 observations, 657 parameters, measured once), and about 5.5 s for the
 Yellowstone problem (7,728 observations, 1,442 parameters; 276 s over 50
-solves). `smoothing="auto"` solves once per factor, 21 times by default.
+solves). `smoothing="auto"` solves once per factor and once more, 26 times by default.
 
 ## Plateau inversion
 
@@ -42,13 +42,16 @@ $$\log_{10}\Omega_{ij} = \log_{10} M_{0,i} - \log_{10} K_i + g(R_{ij}) + S_j$$
 | Choice | Built as | Settled by |
 |---|---|---|
 | Solve | one linear least-squares solve under Lagrange constraints; no reweighting or outlier rejection | James: plain least squares. `lininvbox` does the same: one `scipy.linalg.lstsq` on the normal equations with the constraint rows |
-| Nodes | `n_nodes` (18) evenly spaced in $\log_{10} R$ over the data's distances, or the user's | James |
+| Nodes | evenly spaced in $\log_{10} R$ over the data's distances, 8 per factor of ten in distance (`nodes_per_decade`), so local and regional sets get the same spacing; or `n_nodes`, or the user's | log spacing: James. The per-decade count replaces a fixed 18 (Magna's), from the review of PR #74 |
 | $g$ between nodes | linear in $\log_{10} R$ (`Tabulated` reads it back the same way); `interpolation="distance"` makes it linear in $R$ | James: the Magna inversion used an earlier version of the Yellowstone code, so linear in $R$ is likely there, not confirmed |
-| Smoothing | rows $\alpha\,D^\mathsf{T}D\,g$, $D$ the first difference between neighbouring nodes: second differences inside, first differences at the ends. `smoothing_operator="differences"` adds first- and second-difference rows separately | between nodes: James. The $D^\mathsf{T}D$ form is `lininvbox`'s, and likely Magna's 1.35, not confirmed |
+| Smoothing | rows $\alpha\,D^\mathsf{T}D\,g$, $D$ the first difference between neighbouring nodes: second differences inside, first differences at the ends. `"curvature"`: second differences only. `"differences"`: first- and second-difference rows. Any of them against the node index or divided by the spacing in $\log_{10} R$ (`smoothing_coordinate`) | between nodes: James. The $D^\mathsf{T}D$ form is `lininvbox`'s, and likely Magna's 1.35, not confirmed. Its end rows flatten $g$ where data are few (measured below); whether `"curvature"` should be the default is open |
 | Node refinement | `node_diagnostics` tests the residuals for a bend between each pair of nodes and suggests a node where the data support one; it marks nodes on the line through their neighbours as removable. `with_nodes` adds and removes them. Nothing is changed without the modeller | James: nodes are log-spaced for geometric spreading; more may be needed where G(R) is complex, fewer where it changes little |
 | Error bars | analytic, or `bootstrap_plateau`: whole events drawn with replacement (the default) or single observations; events of known Mw kept in every draw with their own rows redrawn | suggested, built |
 | ML anchor | `terms.value_at` fixes an interpolated curve at one distance; `anchors.hutton_boore_1987` gives $-\log_{10} A_0$ (3.0 at 100 km, 1.99 at 17 km) | suggested, built |
-| Smoothing weight | `"auto"`: the largest curvature of the log-log L-curve over 20 factors from 0.01 to 5, with the curve kept for plotting; a number overrides it | James: Magna's 1.35 was picked by eye |
+| Smoothing weight | `"auto"`: the largest curvature of the log-log L-curve over 25 factors from 0.01 to 100 times `smoothing_scale`, $\sqrt{|J_g|^2/|R|^2}$, so the range follows the number of observations, their sigma, the nodes and the operator; the curve is kept for plotting; a number overrides it | James: Magna's 1.35 was picked by eye. The range from the data replaces Magna's 0.01 to 5, which left out Yellowstone's 21.9: review of PR #74 |
+| Plateau sigma | `sigma_column` (none by default): each plateau's reported error as its sigma, with `sigma_floor` added in quadrature. All missing (Powell): a warning and equal weights. Some missing: refused, or `missing_sigma` = `"median"`, `"drop"` or `"equal"` | review of PR #74. Off by default because the reported error alone makes Mw worse (measured below); the default floor is open |
+| Site labels | `NET.STA`, from `network` and `station` or from `id`; `station_aliases` merges labels on purpose; `station_moments` looks up `NET.STA` first, then the station code | review of PR #74: codes alone merged two regional stations |
+| $g$ by group | `spreading_by`: one $g$ block per value (phase, region), own nodes and smoothing rows, source and site terms shared; a group tied to nothing is reported | review of PR #74, as an option |
 | $K$ | per event from a `LayeredMedium` at the source depth; `MediumConstants` otherwise, and for an event without a depth | James |
 | Constraints | events of known Mw tied through $\log_{10} M_0 = 1.5 M_w + 9.1$; $\sum S_j = 0$. Either exact or within a stated uncertainty | the Magna notes |
 
@@ -75,6 +78,53 @@ and `lininvbox`'s own `regularisation_optimiser` rule (smallest
 $|\Delta^2 \log_{10}$ roughness$|$) both pick 87.9; with the preliminary
 model's (no station corrections fixed), they pick 104.6 and 7.7. The
 published model used 21.9, chosen by eye.
+
+### Local and regional scale
+
+The main tests are two synthetic networks from
+`specmod.inversion.synthetic` (`tests/test_inversion_synthetic.py`): a local
+one (25 stations within 80 km, 150 events of Mw 1 to 3.5, 3 to 120 km) and a
+regional one (60 stations in four networks reaching 1,200 km with repeated
+station codes, 100 events of Mw 3 to 5.5, 10 to 1,600 km). Plateaus carry a
+reported error per row (log-normal about 0.05) and 0.1 of scatter the fits do
+not report. Yellowstone stays as one regression check.
+
+Error in $g$, rms over the nodes, automatic pick, reported errors with a 0.1
+floor:
+
+| Operator | local, seed 0 | local, seed 1 | regional, seed 0 | regional, seed 1 |
+|---|---|---|---|---|
+| `"dtd"` | 0.136 | 0.151 | 0.226 | 0.198 |
+| `"differences"` | 0.196 | 0.210 | 0.310 | 0.263 |
+| `"curvature"` | 0.027 | 0.022 | 0.044 | 0.028 |
+
+The $D^\mathsf{T}D$ and first-difference rows penalise slope, and $g$ falls
+with slope near $-1$, so the end nodes, where data are few, are pulled flat
+(0.37 off at the nearest node of the local case). Mw error rms is 0.011 to
+0.024 under all three. Index and log-distance coordinates gave identical
+results on the default, evenly log-spaced nodes.
+
+Mw error rms and the spread of error over its standard error, curvature
+smoothing:
+
+| Weights | local, seed 0 | local, seed 1 | regional, seed 0 | regional, seed 1 |
+|---|---|---|---|---|
+| reported errors alone | 0.032, 1.58 | 0.023, 1.36 | 0.017, 1.67 | 0.019, 1.55 |
+| reported errors, floor 0.1 | 0.017, 0.86 | 0.021, 0.84 | 0.011, 0.90 | 0.013, 0.99 |
+| equal | 0.018, 0.86 | 0.021, 0.89 | 0.011, 0.91 | 0.014, 1.00 |
+
+On the regional case, labelling sites by station code alone merges 60
+stations into 20: Mw error rms 0.028 against 0.017 and misfit 1.8 times, reported errors without a floor.
+
+`smoothing_scale` on the two studies: Yellowstone 4.77 (its 21.9 is 4.6 times
+it, the automatic rules' 87.9 18 times); the Magna-table synthetic 3.14
+(Magna's 1.35 is 0.43 times). Both lie inside the default range.
+
+Open:
+
+- the default operator: `"dtd"` as answered, or `"curvature"` on the
+  numbers above;
+- a default `sigma_floor`, or one estimated from the residuals.
 
 ### The Magna inversion, as answered
 

@@ -9,6 +9,7 @@ the nodes.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -16,29 +17,50 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-__all__ = ["Coverage", "coverage", "distance_nodes", "plot_coverage", "with_nodes"]
+__all__ = [
+    "NODES_PER_DECADE",
+    "Coverage",
+    "coverage",
+    "distance_nodes",
+    "plot_coverage",
+    "with_nodes",
+]
+
+
+#: Nodes per decade of distance that :func:`distance_nodes` places when no
+#: count is given: a spacing of 0.125 in ``log10`` distance.
+NODES_PER_DECADE = 8.0
 
 
 def distance_nodes(
     distances_km: ArrayLike,
-    n: int = 18,
+    n: int | None = None,
     *,
+    per_decade: float = NODES_PER_DECADE,
     low: float | None = None,
     high: float | None = None,
 ) -> NDArray[np.float64]:
-    """``n`` nodes evenly spaced in ``log10`` distance.
+    """Nodes evenly spaced in ``log10`` distance.
 
     From ``low`` to ``high`` km, by default the shortest and longest of
-    ``distances_km``, so every observation lies within the nodes.
+    ``distances_km``, so every observation lies within the nodes. ``n`` sets
+    the count; without it the count follows the range, ``per_decade`` nodes
+    per factor of ten in distance (at least three), so a local network
+    spanning 5 to 150 km and a regional one spanning 10 to 2,000 km get the
+    same spacing.
     """
     d = np.asarray(distances_km, dtype=np.float64)
     d = d[np.isfinite(d)]
-    if n < 2:
-        raise ValueError(f"need at least two nodes, got {n}")
     start = float(d.min()) if low is None else float(low)
     stop = float(d.max()) if high is None else float(high)
     if not 0 < start < stop:
         raise ValueError(f"nodes need 0 < low < high, got low={start} and high={stop}")
+    if n is None:
+        if per_decade <= 0:
+            raise ValueError(f"per_decade must be positive, got {per_decade}")
+        n = max(3, math.ceil(per_decade * math.log10(stop / start)) + 1)
+    if n < 2:
+        raise ValueError(f"need at least two nodes, got {n}")
     return np.geomspace(start, stop, n)
 
 

@@ -43,10 +43,17 @@ from .core import (
     hard,
     soft,
 )
-from .explore import Coverage, coverage, distance_nodes, plot_coverage, with_nodes
+from .explore import (
+    NODES_PER_DECADE,
+    Coverage,
+    coverage,
+    distance_nodes,
+    plot_coverage,
+    with_nodes,
+)
 from .geo import Projection, geodesic_distance_km
 from .plateau import (
-    SMOOTHING_FACTORS,
+    SMOOTHING_SPAN,
     LCurve,
     PlateauInversion,
     bootstrap_plateau,
@@ -55,6 +62,7 @@ from .plateau import (
     pick_smoothing,
     plateau_problem,
     scan_smoothing,
+    smoothing_scale,
 )
 from .solvers import (
     L1,
@@ -70,7 +78,8 @@ from .solvers import (
 __all__ = [
     "L1",
     "LBFGS",
-    "SMOOTHING_FACTORS",
+    "NODES_PER_DECADE",
+    "SMOOTHING_SPAN",
     "Bootstrap",
     "CellLayout",
     "CellSelection",
@@ -105,6 +114,7 @@ __all__ = [
     "plateau_problem",
     "plot_coverage",
     "scan_smoothing",
+    "smoothing_scale",
     "soft",
     "with_nodes",
 ]

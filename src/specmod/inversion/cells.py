@@ -235,10 +235,10 @@ class CellSelection:
 def limit_per_cell(
     table: Any,
     cells: CellLayout | Callable[[NDArray[np.float64]], ArrayLike] | str,
-    per_cell: int = 10,
+    per_cell: int,
     *,
     event_column: str = "event",
-    coordinates: Sequence[str] = ("olon", "olat", "dep"),
+    coordinates: Sequence[str] = ("longitude", "latitude", "depth_km"),
     rank: str | None = None,
     keep: Iterable[Hashable] = (),
     outside: Literal["drop", "keep"] = "drop",
