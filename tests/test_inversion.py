@@ -1,4 +1,16 @@
-"""specmod.inversion: the solver, the identifiability check, the plateau inversion."""
+"""specmod.inversion: the solver, the identifiability check, the plateau inversion.
+
+The solver tests fit a straight line, y = a + b*x + noise, where least squares
+has a closed-form answer to compare against.
+
+The plateau tests make synthetic plateaus from known values,
+
+    log10 Ω_ij = log10 M0_i - log10 K + g(R_ij) + S_j + ε_ij,
+
+with g = log10 G at distance nodes and S_j the station corrections published
+for Magna (Tables S3 and S4), and ε Gaussian noise; then check that the
+inversion returns those values within its own standard errors.
+"""
 
 from __future__ import annotations
 
@@ -64,7 +76,15 @@ def _line_problem(x: np.ndarray, y: np.ndarray, **kw: object) -> Problem:
 
 
 class TestSolver:
+    """Least squares over y = a + b*x: the answer, its errors, constraints, weights,
+    nonlinear terms, and the errors raised for bad input.
+    """
+
     def test_a_line_matches_ordinary_least_squares(self) -> None:
+        """Parameters and standard errors equal the closed form:
+        [a, b] = (XᵀX)⁻¹Xᵀy and cov = s²(XᵀX)⁻¹ with s² = RSS/(n - 2). A linear
+        problem converges within two Gauss-Newton steps.
+        """
         x, y = _line()
         solution = _line_problem(x, y).solve()
         design = np.column_stack([np.ones_like(x), x])
@@ -79,6 +99,9 @@ class TestSolver:
         assert solution.iterations <= 2
 
     def test_a_hard_constraint_holds_exactly(self) -> None:
+        """With a + b = 2 as a hard constraint, the solution meets it to rounding:
+        Lagrange multipliers hold it exactly, whatever the data prefer.
+        """
         x, y = _line()
         solution = _line_problem(
             x, y, constraints=[hard("sum", lambda p: p["a"] + p["b"] - 2.0)]
@@ -87,6 +110,10 @@ class TestSolver:
         assert total == pytest.approx(2.0, abs=1e-12)
 
     def test_a_tight_soft_constraint_approaches_the_hard_one(self) -> None:
+        """The same equation, a + b - 2 = 0, as a soft constraint with sigma 1e-6 costs
+        1e12 per unit violation, so it reproduces the hard constraint's answer to
+        1e-6. Soft and hard differ only in strength.
+        """
         x, y = _line()
         rule = lambda p: p["a"] + p["b"] - 2.0  # noqa: E731
         exact = _line_problem(x, y, constraints=[hard("sum", rule)]).solve()
@@ -96,6 +123,9 @@ class TestSolver:
         )
 
     def test_a_loose_soft_constraint_barely_moves_the_fit(self) -> None:
+        """With sigma 1e3 the soft constraint costs almost nothing, so the slope is the
+        unconstrained one.
+        """
         x, y = _line()
         free = _line_problem(x, y).solve()
         loose = _line_problem(
@@ -106,6 +136,9 @@ class TestSolver:
         )
 
     def test_a_nonlinear_term_converges(self) -> None:
+        """y = A*exp(-k*x) is nonlinear in k. Gauss-Newton from A = 1, k = 0.3 must
+        reach the values the data were made with, A = 2 and k = 0.7.
+        """
         rng = np.random.default_rng(3)
         x = np.linspace(0.0, 5.0, 80)
         y = 2.0 * np.exp(-0.7 * x) + rng.normal(0.0, 0.01, x.size)
@@ -127,6 +160,9 @@ class TestSolver:
         assert solution.parameters["rate"][0] == pytest.approx(0.7, abs=0.01)
 
     def test_sigma_weights_the_residuals(self) -> None:
+        """A point offset by 5 but given sigma 1e6 carries weight 1e-12, so it must not
+        pull the slope from 0.3: residuals are divided by sigma.
+        """
         x, y = _line()
         y = y.copy()
         y[0] += 5.0
@@ -136,11 +172,17 @@ class TestSolver:
         assert solution.parameters["b"][0] == pytest.approx(0.3, abs=0.02)
 
     def test_the_caller_s_precision_setting_is_restored(self) -> None:
+        """solve() turns on 64-bit JAX only inside its own call; the caller's setting is
+        the same afterwards.
+        """
         before = bool(jax.config.jax_enable_x64)
         _line_problem(*_line()).solve()
         assert bool(jax.config.jax_enable_x64) == before
 
     def test_a_term_of_the_wrong_shape_is_named(self) -> None:
+        """A term returning one value instead of one per observation raises, naming the
+        term, rather than broadcasting silently.
+        """
         x, y = _line()
         problem = Problem(
             parameters={"a": ["a"]},
@@ -152,6 +194,7 @@ class TestSolver:
             problem.solve()
 
     def test_a_missing_column_is_named(self) -> None:
+        """A term reading a column the data lack raises KeyError naming the term."""
         x, y = _line()
         problem = Problem(
             parameters={"a": ["a"]},
@@ -163,6 +206,9 @@ class TestSolver:
             problem.solve()
 
     def test_non_numeric_columns_are_left_out(self) -> None:
+        """Text columns cannot become JAX arrays; they are left out of ``data`` instead
+        of raising, so a fit table can be passed whole.
+        """
         x, y = _line()
         frame = pd.DataFrame({"x": x, "name": ["p"] * x.size})
         problem = Problem(
@@ -175,7 +221,9 @@ class TestSolver:
 
 
 def _grouped(seed: int = 0) -> pd.DataFrame:
-    """Two events at each of four stations, plus ids for the helpers."""
+    """Six events at each of four stations, distances 2-90 km: every station records
+    every event, so the event-station graph is connected.
+    """
     rng = np.random.default_rng(seed)
     events = [f"e{i}" for i in range(6)]
     stations = ["A", "B", "C", "D"]
@@ -184,6 +232,14 @@ def _grouped(seed: int = 0) -> pd.DataFrame:
 
 
 class TestIdentifiability:
+    """Which parameter combinations the data leave free.
+
+    In the plateau model, log10 Ω = source_i + g(R) + S_j: adding c to every
+    source value and subtracting it from every node of g changes no prediction,
+    and neither does moving c between g and every S_j. The check must find these
+    directions, name them, and make solve() refuse, before any answer is given.
+    """
+
     def _problem(self, **options: object) -> Problem:
         table = _grouped()
         table["llpsp"] = -5.0
@@ -196,6 +252,9 @@ class TestIdentifiability:
         return problem
 
     def test_the_unconstrained_plateau_problem_names_both_trade_offs(self) -> None:
+        """Written by hand from terms, with no constraints: exactly two free directions,
+        named as the uniform shifts "+source -spreading" and "+spreading -site".
+        """
         table = _grouped()
         event, events = codes(table["event"])
         station, stations = codes(table["station"])
@@ -216,15 +275,25 @@ class TestIdentifiability:
         assert set(report.undetermined) == {"source", "spreading", "site"}
 
     def test_a_known_moment_and_the_site_sum_fix_every_level(self) -> None:
+        """One event of known Mw fixes the source-spreading shift and ΣS_j = 0 fixes the
+        spreading-site shift, so nothing is left free.
+        """
         report = self._problem(known_mw={"e0": 3.0}).check()
         assert report.determined
         assert str(report) == f"all {report.n_parameters} parameters are determined"
 
     def test_solving_an_underdetermined_problem_says_what_is_free(self) -> None:
+        """Without a known Mw there are infinitely many equally good answers; solve()
+        raises, and the message names the free shift.
+        """
         with pytest.raises(UnderdeterminedError, match=r"\+source -spreading"):
             self._problem(known_mw={}).solve()
 
     def test_stations_sharing_no_event_are_reported(self) -> None:
+        """Stations C and D record only events b1 and b2, which A and B never record.
+        The known Mw of a1 cannot reach that group, so b1, b2, C and D are reported
+        as undetermined.
+        """
         first = pd.DataFrame(
             [(e, s, 5.0 + i) for i, e in enumerate(["a1", "a2"]) for s in ["A", "B"]],
             columns=["event", "station", "rhyp"],
@@ -245,7 +314,14 @@ class TestIdentifiability:
 
 
 class TestHelpers:
+    """Terms and constraints from specmod.inversion.terms, against values worked by
+    hand.
+    """
+
     def test_codes_follow_the_given_labels(self) -> None:
+        """Integer codes follow the order of the labels given, and a value missing from
+        them is named.
+        """
         index, labels = codes(["b", "a", "b"], labels=["b", "a"])
         assert index.tolist() == [0, 1, 0]
         assert labels == ("b", "a")
@@ -253,17 +329,27 @@ class TestHelpers:
             codes(["c"], labels=["a"])
 
     def test_interpolation_is_linear_in_log_distance(self) -> None:
+        """Nodes at 1 and 100 km with g = 0 and -2: 10 km is halfway in log10 R, so
+        g = -1.
+        """
         term = interpolated("g", [1.0, 100.0], "r")
         value = term({"g": jnp.array([0.0, -2.0])}, {"r": jnp.array([10.0])})
         assert float(value[0]) == pytest.approx(-1.0)
 
     def test_roughness_against_index_and_coordinate(self) -> None:
+        """Values 0, 1, 4: the second difference is 4 - 2*1 + 0 = 2. At positions 0, 2,
+        3 the first divided differences are (1 - 0)/2 and (4 - 1)/1.
+        """
         params = {"g": jnp.array([0.0, 1.0, 4.0])}
         assert roughness("g", 2)(params).tolist() == pytest.approx([2.0])
         spaced = roughness("g", 1, [0.0, 2.0, 3.0])(params)
         assert spaced.tolist() == pytest.approx([0.5, 3.0])
 
     def test_dtd_is_the_lininvbox_operator(self) -> None:
+        """dtd(v) equals DᵀD*v, D the nxn first-difference matrix with a zero last row:
+        the smoothing lininvbox applies, second differences inside and first
+        differences at the ends.
+        """
         values = jnp.array([0.0, 1.0, 4.0, 9.0])
         n = values.size
         d = np.zeros((n, n))
@@ -273,6 +359,7 @@ class TestHelpers:
         assert dtd("g")({"g": values}).tolist() == pytest.approx(expected.tolist())
 
     def test_constraint_helpers(self) -> None:
+        """sum_to_zero of (1, -1, 2) is 2; equal_to(s[2] = 2) is met, so it gives 0."""
         params = {"s": jnp.array([1.0, -1.0, 2.0])}
         assert sum_to_zero("s")(params).tolist() == pytest.approx([2.0])
         assert equal_to("s", [2], [2.0])(params).tolist() == pytest.approx([0.0])
@@ -297,7 +384,13 @@ def _published() -> tuple[np.ndarray, np.ndarray, list[str], np.ndarray]:
 def _synthetic(
     n_events: int = 250, noise: float = 0.2, seed: int = 1
 ) -> tuple[pd.DataFrame, np.ndarray, np.ndarray, np.ndarray]:
-    """Plateaus generated from the published G(R) and S_j, with Gaussian noise."""
+    """Plateaus from the published G(R) and S_j.
+
+    log10 Ω = 1.5*Mw + 9.1 - log10 K + g(R) + S_j + ε, with g and S_j from Magna
+    Tables S3 and S4 (S_j shifted to sum to zero), Mw uniform on 1-4, 8-29
+    stations per event at distances log-uniform on 1.2-399 km, and ε normal with
+    standard deviation ``noise``. Returns the table, Mw, g and S_j.
+    """
     nodes, g, stations, s = _published()
     rng = np.random.default_rng(seed)
     mw = rng.uniform(1.0, 4.0, n_events)
@@ -328,21 +421,37 @@ def recovered():  # type: ignore[no-untyped-def]
 
 
 class TestPlateauRecovery:
-    """Synthetic plateaus from Magna Tables S3 and S4 invert back to them."""
+    """Synthetic plateaus (250 events, noise 0.2, nine of known Mw) invert back to
+    the values that made them.
+
+    A correct inversion returns each value within its standard errors, so
+    z = (estimate - truth) / stderr is of order 1, and its misfit equals the
+    noise. Errors much smaller than the misfit would be overconfident; much
+    larger, wasteful.
+    """
 
     def test_spreading_is_recovered_within_its_errors(self, recovered) -> None:  # type: ignore[no-untyped-def]
+        """Every node of g within 4 standard errors, and within 0.1 in log10 G, of the
+        published curve, including its rise between 107 and 139 km.
+        """
         *_, g, _s, result = recovered
         z = (result.spreading["log10_g"] - g) / result.spreading["stderr"]
         assert np.max(np.abs(z)) < 4.0
         assert np.max(np.abs(result.spreading["log10_g"] - g)) < 0.1
 
     def test_site_terms_are_recovered_and_sum_to_zero(self, recovered) -> None:  # type: ignore[no-untyped-def]
+        """The z values of S_j have a root mean square near 1, and ΣS_j = 0 holds to
+        rounding (a hard constraint).
+        """
         *_, s, result = recovered
         z = (result.sites["correction"] - s) / result.sites["stderr"]
         assert float(np.sqrt(np.mean(z**2))) == pytest.approx(1.0, abs=0.25)
         assert result.sites["correction"].sum() == pytest.approx(0.0, abs=1e-10)
 
     def test_known_moments_hold_and_the_rest_are_recovered(self, recovered) -> None:  # type: ignore[no-untyped-def]
+        """The nine tied events keep their Mw exactly; the others come back with z root
+        mean square near 1. Without a medium every event's K is the constant one.
+        """
         _, mw, *_, result = recovered
         assert result.events["mw"][:9].to_numpy() == pytest.approx(mw[:9], abs=1e-10)
         z = (result.events["log10_m0"][9:] - (1.5 * mw[9:] + 9.1)) / result.events[
@@ -352,12 +461,18 @@ class TestPlateauRecovery:
         assert set(result.events["medium"]) == {"constant"}
 
     def test_the_misfit_is_the_noise(self, recovered) -> None:  # type: ignore[no-untyped-def]
+        """The root mean square residual is the 0.2 noise within 10%: the model neither
+        underfits nor absorbs the noise.
+        """
         *_, result = recovered
         assert result.solution.misfit == pytest.approx(0.2, rel=0.1)
         assert result.smoothing == 1.35
         assert result.l_curve is None
 
     def test_the_result_feeds_station_moments(self, recovered) -> None:  # type: ignore[no-untyped-def]
+        """The inverted G(R) and S_j, passed to event_magnitude, give event ev100's Mw
+        back within 0.15: the output plugs into the magnitude code unchanged.
+        """
         table, mw, *_, result = recovered
         one = table[table["event"] == "ev100"].assign(
             id=lambda t: "XX." + t["station"] + "..HHT"
@@ -378,6 +493,9 @@ class TestPlateauRecovery:
         assert moments["mw"].notna().all()
 
     def test_a_soft_tie_lets_known_moments_move(self) -> None:
+        """A known Mw given 0.3 too high and tied within 0.5 units is pulled towards the
+        data instead of held.
+        """
         table, mw, *_ = _synthetic(n_events=60, seed=4)
         known = {"ev000": float(mw[0]) + 0.3, "ev001": float(mw[1])}
         result = invert_plateau(
@@ -390,6 +508,9 @@ class TestPlateauRecovery:
         assert result.events["mw"][0] != pytest.approx(mw[0] + 0.3, abs=1e-6)
 
     def test_separate_difference_rows_recover_it_too(self) -> None:
+        """The other smoothing form, separate first- and second-difference rows, also
+        recovers g within 4 standard errors.
+        """
         table, mw, g, _ = _synthetic(n_events=150, seed=7)
         result = invert_plateau(
             table,
@@ -403,7 +524,12 @@ class TestPlateauRecovery:
 
 
 class TestPlateauOptions:
+    """Inputs and options of plateau_problem."""
+
     def test_station_codes_come_from_ids(self) -> None:
+        """Without a station column the codes come from ``NET.STA.LOC.CHA`` ids, as in a
+        fit table.
+        """
         table, mw, *_ = _synthetic(n_events=40, seed=2)
         expected = tuple(sorted(set(table["station"])))
         table = table.assign(id="UU." + table["station"] + "..HHT").drop(
@@ -415,6 +541,9 @@ class TestPlateauOptions:
         assert problem.labels["site"] == expected
 
     def test_default_nodes_span_the_data_evenly_in_log_distance(self) -> None:
+        """nodes_km=None places n_nodes from the shortest distance to the longest,
+        evenly in log10 R.
+        """
         table, mw, *_ = _synthetic(n_events=40, seed=2)
         problem, _ = plateau_problem(
             table, known_mw={"ev000": float(mw[0])}, n_nodes=12
@@ -428,16 +557,23 @@ class TestPlateauOptions:
         )
 
     def test_distances_beyond_the_nodes_are_refused(self) -> None:
+        """A distance outside the nodes would be extrapolated as a constant; it raises
+        instead.
+        """
         table, *_ = _synthetic(n_events=20, seed=5)
         with pytest.raises(ValueError, match="outside the nodes"):
             plateau_problem(table, nodes_km=[2.0, 100.0], known_mw={"ev000": 3.0})
 
     def test_an_unknown_event_is_refused(self) -> None:
+        """A known Mw for an event with no observations raises, naming it."""
         table, *_ = _synthetic(n_events=20, seed=5)
         with pytest.raises(KeyError, match="nope"):
             plateau_problem(table, nodes_km=_published()[0], known_mw={"nope": 3.0})
 
     def test_interpolation_in_distance_reads_back_the_same_way(self) -> None:
+        """Inverted with g linear in R, the returned spreading model interpolates
+        linearly in R too: at 30 and 33 km it equals np.interp over the nodes.
+        """
         table, mw, *_ = _synthetic(n_events=60, seed=8)
         result = invert_plateau(
             table,
@@ -456,9 +592,20 @@ class TestPlateauOptions:
 
 
 class TestSourceMedium:
-    """K per event from a layered medium at each event's source depth."""
+    """K per event from a layered medium at each event's source depth.
+
+    K = 4*pi*rho*beta³*R0/(Theta*F) depends on the density rho and velocity
+    beta at the source. The plateaus are made with each event's own K: shallow
+    events (2 km) in the top layer, deep ones (9 km) in the bottom, 0.29 apart
+    in log10 K, 0.19 in Mw. Inverted with the same medium, the two groups must
+    come back without that offset.
+    """
 
     def test_each_event_takes_its_own_constants(self) -> None:
+        """Labels name each event's layer and depth, an event without a depth falls
+        back to the constant K, and the mean Mw error of deep and shallow events
+        agrees within 0.05.
+        """
         medium = LayeredMedium(
             tops_km=(0.0, 5.0), velocity=(3000.0, 3600.0), density=(2500.0, 2800.0)
         )
@@ -492,6 +639,7 @@ class TestSourceMedium:
         assert abs(error[deep].mean() - error[~deep].mean()) < 0.05
 
     def test_a_medium_needs_depths(self) -> None:
+        """A medium without a depth column raises, naming the column."""
         medium = LayeredMedium(tops_km=(0.0,), velocity=(3500.0,), density=(2700.0,))
         table, mw, *_ = _synthetic(n_events=20, seed=3)
         with pytest.raises(ValueError, match="depth_km"):
@@ -505,29 +653,49 @@ class TestSourceMedium:
 
 @pytest.fixture(scope="module")
 def automatic():  # type: ignore[no-untyped-def]
+    """One automatic inversion (80 events, default factors), shared by the
+    smoothing tests.
+    """
     table, mw, *_ = _synthetic(n_events=80, seed=6)
     options = {"nodes_km": _published()[0], "known_mw": {"ev000": float(mw[0])}}
     return table, options, invert_plateau(table, **options)
 
 
 class TestSmoothingChoice:
+    """The smoothing weight chosen from the L-curve.
+
+    For each factor the inversion gives a mean square residual and a roughness
+    (norm of the second differences of g). The pick is the factor where the
+    curve of log roughness against log residual bends most.
+    """
+
     def test_the_l_curve_trades_misfit_for_roughness(self, automatic) -> None:  # type: ignore[no-untyped-def]
+        """More smoothing can only raise the residual and lower the roughness, so both
+        change monotonically with the factor.
+        """
         *_, result = automatic
         curve = result.l_curve.table
         assert curve["mse"].is_monotonic_increasing
         assert curve["roughness"].is_monotonic_decreasing
 
     def test_auto_uses_the_pick(self, automatic) -> None:  # type: ignore[no-untyped-def]
+        """smoothing="auto" inverts with the factor the L-curve picked, one of those
+        scanned.
+        """
         *_, result = automatic
         assert result.smoothing == result.l_curve.pick
         assert result.smoothing in set(result.l_curve.table["smoothing"])
 
     def test_a_number_overrides_the_pick(self, automatic) -> None:  # type: ignore[no-untyped-def]
+        """A number is used as given."""
         table, options, _ = automatic
         chosen = invert_plateau(table, smoothing=2.0, **options)
         assert chosen.smoothing == 2.0
 
     def test_the_pick_is_the_corner(self) -> None:
+        """A curve built by hand, flat in residual for four factors and then flat in
+        roughness, has its corner at the fifth factor.
+        """
         factors = np.geomspace(0.01, 100.0, 9)
         mse = np.array([1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 3.0, 6.0, 12.0])
         roughness = np.array([12.0, 6.0, 3.0, 1.5, 1.0, 1.0, 1.0, 1.0, 1.0])
@@ -535,6 +703,7 @@ class TestSmoothingChoice:
         assert pick_smoothing(table) == pytest.approx(factors[4])
 
     def test_the_curve_plots_with_its_pick(self, automatic) -> None:  # type: ignore[no-untyped-def]
+        """The plot marks the pick and the factor chosen by hand."""
         import matplotlib  # noqa: PLC0415
 
         matplotlib.use("Agg")
@@ -546,7 +715,14 @@ class TestSmoothingChoice:
 
 
 class TestCoverage:
+    """Counts of what the observations reach, on tables small enough to check by
+    hand.
+    """
+
     def test_counts_per_interval_station_and_event(self) -> None:
+        """Five rows, nodes 1, 10, 100, 1000 km: 2, 3 and 0 observations per interval;
+        station X has two events, the nearest at 2 km; event c one station.
+        """
         table = pd.DataFrame(
             {
                 "event": ["a", "a", "b", "b", "c"],
@@ -564,6 +740,9 @@ class TestCoverage:
         assert report.connected
 
     def test_groups_that_share_no_event_are_separated(self) -> None:
+        """Event a at X and Y, event b at Z and W: two groups, so corrections at X, Y
+        and at Z, W have no common level.
+        """
         table = pd.DataFrame(
             {
                 "event": ["a", "a", "b", "b"],
@@ -576,6 +755,9 @@ class TestCoverage:
         assert sorted(report.groups) == [(("a",), ("X", "Y")), (("b",), ("W", "Z"))]
 
     def test_distance_nodes(self) -> None:
+        """Nodes evenly spaced in log10 R between the data's extremes, or from a given
+        lower limit; a single distance cannot span any.
+        """
         nodes = distance_nodes([5.0, 50.0, 500.0], 3)
         assert nodes.tolist() == pytest.approx([5.0, 50.0, 500.0])
         assert distance_nodes([5.0, 50.0], 2, low=1.0)[0] == 1.0
@@ -583,6 +765,7 @@ class TestCoverage:
             distance_nodes([5.0], 2)
 
     def test_the_coverage_plot(self) -> None:
+        """The coverage plot has its two panels."""
         import matplotlib  # noqa: PLC0415
 
         matplotlib.use("Agg")
@@ -592,6 +775,9 @@ class TestCoverage:
 
 
 def test_a_pick_at_the_end_of_the_scan_warns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pick at the smallest or largest factor scanned may lie outside the range
+    where the corner is; scan_smoothing warns.
+    """
     from specmod.inversion import plateau  # noqa: PLC0415
 
     table, mw, *_ = _synthetic(n_events=30, seed=11)

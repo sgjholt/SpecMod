@@ -1,9 +1,15 @@
 """The Yellowstone ML model, inverted again from its amplitudes.
 
-``studies/ypml_recalibration/reference`` holds the amplitudes and the
-published model (see its README). Written as ``specmod.inversion`` terms and
-constraints, the same least-squares problem gives the published distance,
-event and station terms to within the ten decimal places they were stored to.
+The published model (``studies/ypml_recalibration/reference``, see its
+README) is
+
+    log10 A_ij = logA0n(R_ij) + ML_i - S_j,
+
+logA0n linear in hypocentral distance between 39 nodes, smoothed by rows
+alpha*DᵀD*logA0n (alpha = 21.886), with four ML fixed to moment-tensor Mw and
+ΣS_j = 0. Written as specmod.inversion terms and constraints, the same
+problem must give the published values to the ten decimal places they were
+stored to: a regression test on real data with a known answer.
 """
 
 from __future__ import annotations
@@ -46,12 +52,16 @@ HASHES = {
 
 @pytest.mark.parametrize("name", sorted(HASHES))
 def test_the_reference_files_are_unchanged(name: str) -> None:
+    """The reference files hash as recorded, so a change to them cannot hide a
+    change in the result.
+    """
     digest = hashlib.sha256((REFERENCE / name).read_bytes()).hexdigest()
     assert digest == HASHES[name]
 
 
 @pytest.fixture(scope="module")
 def inverted():  # type: ignore[no-untyped-def]
+    """The published problem, solved once for the tests below."""
     table = pd.read_csv(REFERENCE / "amplitudes.csv")
     model = json.loads((REFERENCE / "model.json").read_text())
     nodes = np.asarray(model["nodes_km"], dtype=np.float64)
@@ -82,6 +92,9 @@ def inverted():  # type: ignore[no-untyped-def]
 
 
 def test_every_distance_node_matches(inverted) -> None:  # type: ignore[no-untyped-def]
+    """All 39 values of logA0n match DIST-CORR.csv and model.json within 1e-9; the
+    stored values are rounded at 1e-10.
+    """
     model, solution = inverted
     published = pd.read_csv(REFERENCE / "YPML-model-MLi-4-Sj-1-DIST-CORR.csv")
     assert solution.parameters["logA0n"] == pytest.approx(
@@ -91,6 +104,7 @@ def test_every_distance_node_matches(inverted) -> None:  # type: ignore[no-untyp
 
 
 def test_every_station_correction_matches(inverted) -> None:  # type: ignore[no-untyped-def]
+    """All 20 S_j match STA-CORR.csv within 1e-9."""
     _, solution = inverted
     published = pd.read_csv(REFERENCE / "YPML-model-MLi-4-Sj-1-STA-CORR.csv")
     assert solution.parameters["Sj"] == pytest.approx(
@@ -99,6 +113,7 @@ def test_every_station_correction_matches(inverted) -> None:  # type: ignore[no-
 
 
 def test_every_event_magnitude_matches(inverted) -> None:  # type: ignore[no-untyped-def]
+    """All 1,383 ML match model.json within 1e-9."""
     model, solution = inverted
     assert solution.parameters["MLi"] == pytest.approx(
         list(model["MLi"].values()), abs=1e-9
@@ -114,6 +129,11 @@ MOMENT_TENSOR_EVENTS = (
 
 
 def test_the_event_selection_is_repeated_exactly() -> None:
+    """The events the model used are the 10 with the most amplitudes in each cell
+    of a 34 x 34 x 5 grid (longitude, latitude, depth), plus the moment-tensor
+    events. limit_per_cell on events.csv must select exactly the 1,383 events in
+    amplitudes.csv.
+    """
     events = pd.read_csv(REFERENCE / "events.csv")
     grid = RegularGrid.from_bounds(
         [(-113.5, -109.0), (43.7, 45.7), (0.0, 25.0)], [35, 35, 6]
