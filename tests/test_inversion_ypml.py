@@ -20,12 +20,14 @@ pytest.importorskip("jax", reason="optional extra: specmod[inversion]")
 import jax.numpy as jnp
 
 from specmod.inversion import Problem, Term, hard, soft
+from specmod.inversion.cells import RegularGrid, limit_per_cell
 from specmod.inversion.terms import codes, dtd, interpolated
 
 REFERENCE = (
     Path(__file__).resolve().parents[1] / "studies" / "ypml_recalibration" / "reference"
 )
 HASHES = {
+    "events.csv": ("2e588b9c3a025065d6cc3c05c17ecb764da4a8b5fe6be7e6c789bd52bab7a21c"),
     "amplitudes.csv": (
         "3532b23e5fcd8d576e579a19f177a3fafa546d90d62b551ce10e5bd9972df30c"
     ),
@@ -98,3 +100,31 @@ def test_every_event_magnitude_matches(inverted) -> None:  # type: ignore[no-unt
     assert solution.parameters["MLi"] == pytest.approx(
         list(model["MLi"].values()), abs=1e-9
     )
+
+
+#: The events with moment tensors in the source's ``catalogs/events/MTCAT.csv``,
+#: added to the selection whatever their cell.
+MOMENT_TENSOR_EVENTS = (
+    50212935, 50277270, 50315205, 50357770, 50396715, 50398395,
+    50443920, 50443120, 60026297, 60071202, 60203137, 60217692,
+)  # fmt: skip
+
+
+def test_the_event_selection_is_repeated_exactly() -> None:
+    events = pd.read_csv(REFERENCE / "events.csv")
+    grid = RegularGrid.from_bounds(
+        [(-113.5, -109.0), (43.7, 45.7), (0.0, 25.0)], [35, 35, 6]
+    )
+    selection = limit_per_cell(
+        events,
+        grid,
+        10,
+        event_column="Evid",
+        coordinates=("EqLon", "EqLat", "EqDep"),
+        rank="Namps",
+        keep=MOMENT_TENSOR_EVENTS,
+        outside="keep",
+    )
+    inverted = set(pd.read_csv(REFERENCE / "amplitudes.csv")["Evid"])
+    assert set(selection.table["Evid"]) == inverted
+    assert len(inverted) == 1383

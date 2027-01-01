@@ -273,6 +273,44 @@ print(distance_nodes(table["rhyp"], 10).round(1))
 figure = plot_coverage(table, nodes)
 ```
 
+### Events per cell
+
+A swarm can supply most of a data set's events from one place.
+`limit_per_cell(table, cells, per_cell)` keeps, in each cell, the
+`per_cell` events with the most rows in `table` (or the highest value of a
+`rank` column), and returns a `CellSelection`: `table` with only those
+events' rows, and `events` with each event's `cell`, `rank` and `kept`.
+
+| `cells` | Cells |
+|---|---|
+| `RegularGrid(edges)` | between consecutive edges on each axis, `(low, high]`; `RegularGrid.from_bounds(bounds, edges)` and `RegularGrid.spanning(points, cells)` build one |
+| `VoronoiCells(seeds)` | the nearest seed; `VoronoiCells.even(bounds, n, seed=)` places `n` seeds for cells of about equal size (Lloyd's algorithm), `VoronoiCells.random(bounds, n, seed=)` uniformly at random |
+| any object with `assign(points)` | the labels it returns, `-1` for outside |
+| a function of the points | the labels it returns |
+| a column name | the labels already in that column |
+
+Each event's coordinates are its first row's `coordinates` columns, by
+default the fit table's `olon`, `olat` and `dep`. Events in `keep` stay
+whatever their cell; events outside the layout are dropped unless
+`outside="keep"`. Voronoi distances are Euclidean in the coordinates as
+given, so put the axes in comparable units first.
+
+```python
+from specmod.inversion import RegularGrid, VoronoiCells, limit_per_cell
+
+located = table.assign(
+    olon=table["event"].map({e: rng.uniform(0, 1) for e in events}),
+    olat=table["event"].map({e: rng.uniform(0, 1) for e in events}),
+)
+grid = RegularGrid.from_bounds([(0.0, 1.0), (0.0, 1.0)], [4, 4])
+selection = limit_per_cell(located, grid, 2, coordinates=("olon", "olat"), keep=["e00"])
+print(selection.events["kept"].sum(), "of", len(selection.events), "events kept")
+
+voronoi = VoronoiCells.even([(0.0, 1.0), (0.0, 1.0)], 9, seed=0)
+thinned = limit_per_cell(located, voronoi, 2, coordinates=("olon", "olat"))
+print(thinned.events.groupby("cell")["kept"].sum().max())
+```
+
 ### Choosing the smoothing
 
 With `smoothing="auto"`, `invert_plateau` solves once per factor in
@@ -361,7 +399,10 @@ correction at 39 nodes, an ML per event and a correction per station. Its
 amplitudes and published model are committed under
 `studies/ypml_recalibration/reference/` (MIT licence; the README there gives
 the source and hashes). Written as terms and constraints here, the same
-problem gives the published model to the ten decimal places it was stored to:
+problem gives the published model to the ten decimal places it was stored to.
+The events it used are the 10 with the most amplitudes in each cell of a
+grid over longitude, latitude and depth, plus the events with moment
+tensors; `limit_per_cell` repeats that selection from `events.csv`:
 
 ```python
 import json
@@ -393,6 +434,23 @@ ypml = Problem(
     ],
 ).solve()
 difference = np.abs(ypml.parameters["logA0n"] - np.asarray(published["logA0n"])).max()
+
+located_events = pd.read_csv(ypml_dir / "events.csv")
+moment_tensor_events = [
+    50212935, 50277270, 50315205, 50357770, 50396715, 50398395,
+    50443920, 50443120, 60026297, 60071202, 60203137, 60217692,
+]
+chosen_events = limit_per_cell(
+    located_events,
+    RegularGrid.from_bounds([(-113.5, -109.0), (43.7, 45.7), (0.0, 25.0)], [35, 35, 6]),
+    10,
+    event_column="Evid",
+    coordinates=("EqLon", "EqLat", "EqDep"),
+    rank="Namps",
+    keep=moment_tensor_events,
+    outside="keep",
+)
+assert set(chosen_events.table["Evid"]) == set(amplitudes["Evid"])
 print(f"largest difference from the published distance correction: {difference:.1e}")
 assert difference < 1e-9
 ```

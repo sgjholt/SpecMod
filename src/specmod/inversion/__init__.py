@@ -9,6 +9,8 @@ installs JAX.
 - :func:`invert_plateau`: spreading and site terms from long-period plateaus.
 - :func:`coverage`, :func:`plot_coverage`, :func:`distance_nodes`: what the
   observations reach, before inverting.
+- :func:`limit_per_cell` with :class:`RegularGrid`, :class:`VoronoiCells` or
+  any layout: at most so many events per cell.
 """
 
 from __future__ import annotations
@@ -20,6 +22,13 @@ except ImportError as error:  # pragma: no cover - depends on the environment
         "specmod.inversion needs JAX. Install it with `pip install specmod[inversion]`."
     ) from error
 
+from .cells import (
+    CellLayout,
+    CellSelection,
+    RegularGrid,
+    VoronoiCells,
+    limit_per_cell,
+)
 from .core import (
     Constraint,
     Identifiability,
@@ -43,19 +52,24 @@ from .plateau import (
 
 __all__ = [
     "SMOOTHING_FACTORS",
+    "CellLayout",
+    "CellSelection",
     "Constraint",
     "Coverage",
     "Identifiability",
     "LCurve",
     "PlateauInversion",
     "Problem",
+    "RegularGrid",
     "Solution",
     "Term",
     "UnderdeterminedError",
+    "VoronoiCells",
     "coverage",
     "distance_nodes",
     "hard",
     "invert_plateau",
+    "limit_per_cell",
     "pick_smoothing",
     "plateau_problem",
     "plot_coverage",

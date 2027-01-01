@@ -82,8 +82,11 @@ Each changes the numbers.
    if the Magna inversion smoothed as `lininvbox` does; that it used
    `lininvbox` is an assumption.
 
-Not built until decided: limiting the events per cell for swarms (the
-Yellowstone data kept 10 per cell), on a regular grid or on Voronoi cells.
+**Events per cell.** `limit_per_cell` keeps the events with the most
+observations in each cell of a layout: a `RegularGrid` (the default in the
+guide), evenly spaced `VoronoiCells`, or any layout, function or label
+column the modeller supplies. On the Yellowstone events, a 34 × 34 × 5 grid
+and 10 per cell repeat the published selection exactly: 1,383 events.
 
 ## Generalised inversion (planned)
 
