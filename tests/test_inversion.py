@@ -63,6 +63,15 @@ from specmod.magnitude import (  # noqa: E402
 REFERENCE = Path(__file__).resolve().parents[1] / "studies" / "magna_2020" / "reference"
 
 
+#: The Magna inversion's raw smoothing: factor 1.35 on DᵀD rows. The Magna-table
+#: tests reproduce it, so they set the operator and form the factor belongs to.
+MAGNA_SMOOTHING: dict[str, Any] = {
+    "smoothing": 1.35,
+    "smoothing_operator": "dtd",
+    "smoothing_form": "rows",
+}
+
+
 def _line(n: int = 50, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
     rng = np.random.default_rng(seed)
     x = np.linspace(0.0, 10.0, n)
@@ -423,7 +432,7 @@ def recovered():  # type: ignore[no-untyped-def]
     table, mw, g, s = _synthetic()
     known = {f"ev{i:03d}": float(mw[i]) for i in range(9)}
     nodes = _published()[0]
-    result = invert_plateau(table, nodes_km=nodes, known_mw=known, smoothing=1.35)
+    result = invert_plateau(table, nodes_km=nodes, known_mw=known, **MAGNA_SMOOTHING)
     return table, mw, g, s, result
 
 
@@ -510,7 +519,7 @@ class TestPlateauRecovery:
             nodes_km=_published()[0],
             known_mw=known,
             known_mw_sigma=0.5,
-            smoothing=1.35,
+            **MAGNA_SMOOTHING,
         )
         assert result.events["mw"][0] != pytest.approx(mw[0] + 0.3, abs=1e-6)
 
@@ -525,6 +534,7 @@ class TestPlateauRecovery:
             known_mw={f"ev{i:03d}": float(mw[i]) for i in range(5)},
             smoothing=1.35,
             smoothing_operator="differences",
+            smoothing_form="rows",
         )
         z = (result.spreading["log10_g"] - g) / result.spreading["stderr"]
         assert np.max(np.abs(z)) < 4.0
@@ -593,7 +603,7 @@ class TestPlateauOptions:
             table,
             nodes_km=_published()[0],
             known_mw={"ev000": float(mw[0])},
-            smoothing=1.35,
+            **MAGNA_SMOOTHING,
             interpolation="distance",
         )
         model = result.spreading_model()
@@ -641,7 +651,7 @@ class TestSourceMedium:
             nodes_km=_published()[0],
             known_mw={"ev000": float(mw[0]), "ev001": float(mw[1])},
             medium=medium,
-            smoothing=1.35,
+            **MAGNA_SMOOTHING,
         )
         assert result.events["medium"][0] == "layered at 2 km"
         assert result.events["medium"][1] == "layered at 9 km"
@@ -828,7 +838,7 @@ class TestBootstrap:
         options = {
             "nodes_km": _published()[0],
             "known_mw": {f"ev{i:03d}": float(mw[i]) for i in range(5)},
-            "smoothing": 1.35,
+            **MAGNA_SMOOTHING,
         }
         analytic = invert_plateau(table, **options).spreading["stderr"].to_numpy()
         drawn = bootstrap_plateau(table, draws=20, seed=0, **options)
@@ -950,7 +960,7 @@ class TestNodeDiagnostics:
             table,
             nodes_km=_published()[0],
             known_mw={"ev000": float(mw[0])},
-            smoothing=1.35,
+            **MAGNA_SMOOTHING,
         )
         _, nodes = node_diagnostics(result)
         assert not nodes["removable"].iloc[0]
