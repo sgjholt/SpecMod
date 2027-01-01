@@ -314,10 +314,11 @@ Keyword arguments:
 | `nodes_km` | `None` | distance nodes for $g$; `None` spaces them evenly in $\log_{10} R$ from the shortest distance to the longest ([Nodes](#nodes)); with `spreading_by`, a mapping from group to nodes |
 | `n_nodes`, `nodes_per_decade` | `None`, 8 | the number of default nodes, or, without it, nodes per factor of ten in distance |
 | `interpolation` | `"log_distance"` | $g$ is linear in $\log_{10} R$ between nodes; `"distance"` makes it linear in $R$ |
-| `smoothing` | `"auto"` | weight of the smoothing rows on $g$; `"auto"` picks it from an L-curve ([Choosing the smoothing](#choosing-the-smoothing)), a number sets it, `0` turns smoothing off |
+| `smoothing` | `"auto"` | the factor $\alpha$ of [The penalty](#the-penalty); `"auto"` picks it from an L-curve ([Choosing the smoothing](#choosing-the-smoothing)), a number sets it, `0` turns smoothing off |
 | `smoothing_factors` | `None` | the factors `"auto"` scans; `None` scans 0.01 to 100 times `smoothing_scale` |
-| `smoothing_operator` | `"dtd"` | `"dtd"`: rows `smoothing` × $D^\mathsf{T}D\,g$, $D$ the first difference between neighbouring nodes, so second differences inside and first differences at the two ends. `"curvature"`: second differences only. `"differences"`: first- and second-difference rows, each weighted by `smoothing` |
-| `smoothing_coordinate` | `"index"` | differences between neighbouring nodes, or divided by the node spacing in $\log_{10} R$ with `"log_distance"` |
+| `smoothing_operator` | `"dtd"` | what is penalised: `"dtd"`, $D^\mathsf{T}D\,g$ with $D$ the first difference between neighbouring nodes (second differences inside, first differences at the two ends); `"curvature"`, second differences only; `"differences"`, first and second differences, as separate rows. The penalty for each is in [The penalty](#the-penalty) |
+| `smoothing_coordinate` | `None` | with `smoothing_form="rows"`: differences between neighbouring nodes (`None` or `"index"`), or divided by the node spacing in $\log_{10} R$ (`"log_distance"`) |
+| `smoothing_form` | `"rows"` | `"rows"`: the factor multiplies the rows, as `lininvbox` does, for reproducing earlier models. `"integral"`: the factor is a smoothness that means the same for any number of observations, sigma or node spacing |
 | `sigma_column`, `missing_sigma`, `sigma_floor` | `None`, `"raise"`, 0 | each plateau's sigma ([Plateau errors](#plateau-errors)) |
 | `network_column`, `station_aliases` | `"network"`, `None` | the site labels ([Site labels](#site-labels)) |
 | `spreading_by` | `None` | a column; one $g$ per value ([G(R) by phase or region](#gr-by-phase-or-region)) |
@@ -557,17 +558,63 @@ the factor where the L-curve, $\log_{10}$ mean square residual against
 $\log_{10}$ roughness, bends most. Roughness is the norm of the second
 differences of $g$ between neighbouring nodes.
 
+#### The penalty
+
+The least-squares cost is the weighted data misfit plus a penalty on $g$.
+With factor $\alpha$ (`smoothing`) and weights $w_r = 1/\sigma_r^2$:
+
+| `smoothing_form` | `smoothing_operator` | Cost |
+|---|---|---|
+| `"rows"` | `"dtd"` | $\sum_r w_r\,e_r^2 + \alpha^2\,\lvert D^\mathsf{T}D\,g\rvert^2$ |
+| `"rows"` | `"curvature"` | $\sum_r w_r\,e_r^2 + \alpha^2 \sum_i (\Delta^2 g)_i^2$ |
+| `"rows"` | `"differences"` | $\sum_r w_r\,e_r^2 + \alpha^2 \left[\sum_i (\Delta g)_i^2 + \sum_i (\Delta^2 g)_i^2\right]$ |
+| `"integral"` | `"curvature"` | $\sum_r w_r\,e_r^2 + \alpha^2\,W \int (g'')^2\,dx$ |
+| `"integral"` | `"differences"` | $\sum_r w_r\,e_r^2 + \alpha^2\,W \int \left[(g')^2 + (g'')^2\right] dx$ |
+
+$e_r$ is observed minus predicted $\log_{10}\Omega$. With `"rows"`, $D$,
+$\Delta$ and $\Delta^2$ are taken between neighbouring nodes, or divided by
+their spacing in $\log_{10} R$ with `smoothing_coordinate="log_distance"`.
+With `"integral"`, $x$ is the interpolation coordinate ($\log_{10} R$, or $R$
+with `interpolation="distance"`), the integral is the midpoint rule over the
+nodes, and $W = \sum_r w_r$; `"dtd"` is refused, since its end rows are not
+terms of an integral.
+
+`"rows"` with `"dtd"` is `lininvbox`'s form: the rows $\alpha\,D^\mathsf{T}D$
+are appended to the data rows, so the penalty weight is $\alpha^2$ (479 for
+the Yellowstone model's 21.886). A factor written for the penalty
+$\alpha\,\lvert D g\rvert^2$ added to $G^\mathsf{T}G$ is a different number: on
+the Yellowstone problem, 21.886 in that form moves the distance correction
+by up to 0.115, while this form gives the published values to $5\times10^{-11}$.
+
+With `"rows"`, the same $\alpha$ smooths less on more data and more on denser
+nodes: for a given curvature the penalty scales as $\alpha^2 h^3$ against
+a misfit that grows with the number of observations $N$, so equal smoothness
+needs $\alpha \propto \sqrt{N}\,h^{-1.5}$, $h$ the node spacing. Magna's 1.35,
+on 18 nodes of median spacing 0.114 in $\log_{10} R$ and about 10,700
+observations, is about 11 on Yellowstone's 39 nodes of median spacing 0.026
+and 7,728 observations; neither set of nodes is evenly spaced, so the
+conversion is rough. With `"integral"` one value carries: on the two
+synthetic cases the automatic pick was 0.0125 (local) and 0.011 (regional);
+doubling every row left $g$ unchanged to $10^{-11}$; and doubling the nodes
+moved $g$ at the old nodes by at most 0.002, against 0.009 to 0.044 for the
+`"rows"` forms at a fixed factor.
+
+#### The factors scanned
+
 The factors scanned follow the data. `smoothing_scale(table, **options)` is
 the factor at which the smoothing rows weigh as much on $g$ as the data:
 $\sqrt{|J_g|^2 / |R|^2}$, with $J_g$ the weighted data rows' derivatives with
 respect to $g$ and $R$ the smoothing rows at factor 1. It grows with the
 square root of the number of observations, falls as their sigma grows, and
 changes with the nodes and the operator. `smoothing_factors=None` scans 25
-factors from 0.01 to 100 times it (`SMOOTHING_SPAN`). A factor that suits one
-data set does not carry to another; a factor relative to the scale does
-better. For reference, the Yellowstone problem's scale is 4.77 (its 21.9 is
+factors from 0.01 to 100 times it (`SMOOTHING_SPAN`). The scale places the
+scan; it is not a unit of smoothness, since it balances the operator's size
+rather than a smooth curve's. For reference, the Yellowstone problem's scale
+is 4.77 (its 21.9 is
 4.6 times it, and the automatic rules' 87.9 is 18 times), and the Magna-table
 synthetic's is 3.14 (Magna's 1.35 is 0.43 times).
+
+#### The pick
 
 `result.l_curve` holds the curve (`table`: `smoothing`, `relative`, `mse`,
 `misfit`, `roughness`), the `pick` and the `scale`. Automatic rules of this
@@ -592,6 +639,8 @@ A pick at either end of the factors scanned raises a warning: widen
 **options)` returns the same `LCurve` without the final solve;
 `pick_smoothing(curve_table)` applies the rule to any table with
 `smoothing`, `mse` and `roughness`.
+
+#### The operator
 
 What the operator penalises matters more than the factor. $D^\mathsf{T}D$'s
 end rows are first differences, which penalise slope, and $g$ falls with a

@@ -297,7 +297,9 @@ def _spreading_parts(
     log_distance: bool,
     smoothing: float,
     operator: str,
-    coordinate: str,
+    coordinate: str | None,
+    form: str,
+    data_weight: float,
 ) -> tuple[dict[str, tuple[float, ...]], TermFunction, list[Constraint]]:
     """The spreading blocks with their nodes, the term that sums them, and
     their smoothing rows. Adds a mask column to ``data`` per group."""
@@ -333,6 +335,9 @@ def _spreading_parts(
                 factor=smoothing,
                 operator=operator,
                 coordinate=coordinate,
+                form=form,
+                log_distance=log_distance,
+                data_weight=data_weight,
             )
         )
 
@@ -370,7 +375,8 @@ def plateau_problem(
     depth_column: str = "depth_km",
     interpolation: Literal["log_distance", "distance"] = "log_distance",
     smoothing_operator: Literal["dtd", "differences", "curvature"] = "dtd",
-    smoothing_coordinate: Literal["index", "log_distance"] = "index",
+    smoothing_coordinate: Literal["index", "log_distance"] | None = None,
+    smoothing_form: Literal["rows", "integral"] = "rows",
     site_sum_sigma: float | None = None,
     weight_column: str | None = None,
     terms: Sequence[Term] = (),
@@ -423,6 +429,10 @@ def plateau_problem(
         "distance": distance,
         "log10_k": log10_k[event_code],
     }
+    sigma = _row_sigma(frame, weight_column)
+    data_weight = float(
+        len(frame) if sigma is None else np.sum(1.0 / np.asarray(sigma) ** 2)
+    )
     curves, spreading, smoothing_rows = _spreading_parts(
         frame,
         data,
@@ -434,6 +444,8 @@ def plateau_problem(
         smoothing=smoothing,
         operator=smoothing_operator,
         coordinate=smoothing_coordinate,
+        form=smoothing_form,
+        data_weight=data_weight,
     )
     parameters: dict[str, Sequence[Hashable]] = {SOURCE: events, **curves}
     parameters[SITE] = stations
@@ -463,7 +475,7 @@ def plateau_problem(
         terms=[*built, *terms],
         data=data,
         observed=frame[plateau_column].to_numpy(dtype=np.float64),
-        sigma=_row_sigma(frame, weight_column),
+        sigma=sigma,
         constraints=[*limits, *constraints],
         initial={SOURCE: start},
     )
@@ -477,19 +489,57 @@ def _smoothing(
     nodes: NDArray[np.float64],
     factor: float,
     operator: str,
-    coordinate: str,
+    coordinate: str | None,
+    form: str = "rows",
+    log_distance: bool = True,
+    data_weight: float = 1.0,
 ) -> list[Constraint]:
-    """The soft rows that smooth one spreading block, weighted by ``factor``."""
+    """The soft rows that smooth one spreading block, weighted by ``factor``.
+
+    ``form="rows"``: rows ``factor * R g``, a penalty ``factor² |R g|²``.
+    ``form="integral"``: a penalty ``factor² W ∫ (dᵏg/dxᵏ)² dx``, ``W`` the
+    data's total weight and ``x`` the interpolation coordinate.
+    """
     if factor < 0:
         raise ValueError(f"smoothing must be non-negative, got {factor}")
-    if coordinate not in ("index", "log_distance"):
-        raise ValueError(f"unknown smoothing coordinate {coordinate!r}")
     if operator not in ("dtd", "differences", "curvature"):
         raise ValueError(f"unknown smoothing operator {operator!r}")
+    if form not in ("rows", "integral"):
+        raise ValueError(f"smoothing_form must be 'rows' or 'integral', got {form!r}")
+    if form == "rows":
+        coordinate = "index" if coordinate is None else coordinate
+        if coordinate not in ("index", "log_distance"):
+            raise ValueError(f"unknown smoothing coordinate {coordinate!r}")
+    else:
+        if coordinate is not None:
+            raise ValueError(
+                "smoothing_form='integral' integrates over the interpolation "
+                "coordinate; leave smoothing_coordinate unset"
+            )
+        if operator == "dtd":
+            raise ValueError(
+                "smoothing_form='integral' needs smoothing_operator='curvature' or "
+                "'differences': DᵀD's end rows are first differences over one "
+                "spacing, not terms of an integral"
+            )
     if factor == 0:
         return []
-    axis = None if coordinate == "index" else np.log10(nodes)
     suffix = "" if group is None else f" ({group})"
+    if form == "integral":
+        x = np.log10(nodes) if log_distance else np.asarray(nodes, dtype=np.float64)
+        sigma = 1.0 / (factor * math.sqrt(data_weight))
+        orders = (2,) if operator == "curvature" else (1, 2)
+        return [
+            soft(
+                f"roughness{suffix}"
+                if operator == "curvature"
+                else f"roughness {k}{suffix}",
+                _integrand(block, k, x),
+                sigma,
+            )
+            for k in orders
+        ]
+    axis = None if coordinate == "index" else np.log10(nodes)
     if operator == "dtd":
         return [soft(f"roughness{suffix}", dtd(block, axis), 1.0 / factor)]
     if operator == "curvature":
@@ -502,6 +552,21 @@ def _smoothing(
         )
         for order in (1, 2)
     ]
+
+
+def _integrand(block: str, order: int, x: NDArray[np.float64]) -> Any:
+    """Rows whose squares sum to the midpoint rule for ``∫ (dᵏg/dxᵏ)² dx``:
+    each divided difference times the square root of the width it stands
+    for."""
+    differences = roughness(block, order, x)
+    width = np.diff(x) if order == 1 else 0.5 * (x[2:] - x[:-2])
+    root = np.sqrt(width)
+
+    def constraint(params: Any) -> jax.Array:
+        # Converted here, inside the caller's float64 context.
+        return jnp.asarray(root) * differences(params)
+
+    return constraint
 
 
 def _scale(problem: Problem) -> float:
