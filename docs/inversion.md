@@ -884,7 +884,7 @@ With depths, `through` sets the 3D path:
 | `through` | Path | Length |
 |---|---|---|
 | `"chord"` (default) | the straight line through the Earth between the two points, in Earth-centred coordinates; half-way along a surface-to-surface path it lies about $L^2/8R$ deep (20 km at 1,000 km) | the chord's |
-| `"surface"` | the geodesic, with depth linear in the distance along it | geodesic and depth change combined; arcs at depth are taken at their surface length (0.3% long at 20 km) |
+| `"surface"` | the geodesic, with depth linear in the distance along it; the choice for Lg and other waves guided in the crust, which follow the Earth's curvature rather than cut below it | geodesic and depth change combined; arcs at depth are taken at their surface length (0.3% long at 20 km) |
 
 ```python
 from specmod.inversion.field import geodesic_paths
