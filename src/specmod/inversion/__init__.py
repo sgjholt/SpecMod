@@ -25,6 +25,7 @@ except ImportError as error:  # pragma: no cover - depends on the environment
         "specmod.inversion needs JAX. Install it with `pip install specmod[inversion]`."
     ) from error
 
+from .bootstrap import Bootstrap, bootstrap
 from .cells import (
     CellLayout,
     CellSelection,
@@ -42,12 +43,14 @@ from .core import (
     hard,
     soft,
 )
-from .explore import Coverage, coverage, distance_nodes, plot_coverage
+from .explore import Coverage, coverage, distance_nodes, plot_coverage, with_nodes
 from .plateau import (
     SMOOTHING_FACTORS,
     LCurve,
     PlateauInversion,
+    bootstrap_plateau,
     invert_plateau,
+    node_diagnostics,
     pick_smoothing,
     plateau_problem,
     scan_smoothing,
@@ -67,6 +70,7 @@ __all__ = [
     "L1",
     "LBFGS",
     "SMOOTHING_FACTORS",
+    "Bootstrap",
     "CellLayout",
     "CellSelection",
     "ConjugateGradients",
@@ -86,14 +90,18 @@ __all__ = [
     "Term",
     "UnderdeterminedError",
     "VoronoiCells",
+    "bootstrap",
+    "bootstrap_plateau",
     "coverage",
     "distance_nodes",
     "hard",
     "invert_plateau",
     "limit_per_cell",
+    "node_diagnostics",
     "pick_smoothing",
     "plateau_problem",
     "plot_coverage",
     "scan_smoothing",
     "soft",
+    "with_nodes",
 ]

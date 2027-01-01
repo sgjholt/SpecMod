@@ -24,6 +24,7 @@ __all__ = [
     "interpolated",
     "roughness",
     "sum_to_zero",
+    "value_at",
 ]
 
 
@@ -147,5 +148,33 @@ def dtd(block: str) -> ConstraintFunction:
         first = values[:1] - values[1:2]
         last = values[-1:] - values[-2:-1]
         return jnp.concatenate([first, inner, last])
+
+    return constraint
+
+
+def value_at(
+    block: str,
+    nodes: ArrayLike,
+    at: float,
+    value: float,
+    *,
+    log: bool = True,
+) -> ConstraintFunction:
+    """The block's node values, interpolated to ``at``, equal ``value``.
+
+    Interpolation as :func:`interpolated` does it: linear in ``log10`` of the
+    node positions with ``log=True``, linear in them otherwise. As a hard
+    constraint it anchors a curve at one point, such as a local-magnitude
+    distance correction at 100 km or 17 km
+    (:func:`specmod.inversion.anchors.hutton_boore_1987`).
+    """
+    grid = np.asarray(nodes, dtype=np.float64)
+    if not grid[0] <= at <= grid[-1]:
+        raise ValueError(f"{at} lies outside the nodes, {grid[0]} to {grid[-1]}")
+    axis = np.log10(grid) if log else grid
+    where = float(np.log10(at)) if log else float(at)
+
+    def constraint(params: Params) -> jax.Array:
+        return jnp.interp(where, jnp.asarray(axis), params[block])[None] - value
 
     return constraint

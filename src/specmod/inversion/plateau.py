@@ -57,7 +57,9 @@ __all__ = [
     "SMOOTHING_FACTORS",
     "LCurve",
     "PlateauInversion",
+    "bootstrap_plateau",
     "invert_plateau",
+    "node_diagnostics",
     "pick_smoothing",
     "plateau_problem",
     "scan_smoothing",
@@ -167,6 +169,7 @@ def plateau_problem(
     smoothing_operator: Literal["dtd", "differences"] = "dtd",
     smoothing_coordinate: Literal["index", "log_distance"] = "index",
     site_sum_sigma: float | None = None,
+    weight_column: str | None = None,
     terms: Sequence[Term] = (),
     constraints: Sequence[Constraint] = (),
 ) -> tuple[Problem, Any]:
@@ -250,6 +253,9 @@ def plateau_problem(
         terms=[*built, *terms],
         data=data,
         observed=frame[plateau_column].to_numpy(dtype=np.float64),
+        sigma=None
+        if weight_column is None
+        else 1.0 / np.sqrt(frame[weight_column].to_numpy(dtype=np.float64)),
         constraints=[*limits, *constraints],
         initial={SOURCE: start},
     )
@@ -357,7 +363,9 @@ class PlateauInversion:
     ``events`` has ``event``, ``log10_m0``, ``mw``, ``stderr`` (of
     ``log10_m0``), ``n`` and ``medium`` (where its :math:`K` came from).
     ``smoothing`` is the factor used; ``l_curve`` is the scan it was picked
-    from, or ``None`` when it was given.
+    from, or ``None`` when it was given. ``observations`` has one row per
+    observation used: ``event``, ``station``, ``distance_km`` and
+    ``residual`` (observed minus predicted :math:`\\log_{10}\\Omega`).
     """
 
     spreading: Any
@@ -367,6 +375,7 @@ class PlateauInversion:
     smoothing: float
     interpolation: Literal["log_distance", "distance"]
     l_curve: LCurve | None = None
+    observations: Any = None
 
     def spreading_model(self) -> Tabulated:
         """:math:`G(R)` for :func:`specmod.magnitude.station_moments`,
@@ -510,4 +519,188 @@ def invert_plateau(
         smoothing=factor,
         interpolation=options.get("interpolation", "log_distance"),
         l_curve=curve,
+        observations=pd.DataFrame(
+            {
+                "event": frame[event_column].to_numpy(),
+                "station": frame[station_column].to_numpy(),
+                "distance_km": frame[options.get("distance_column", "rhyp")].to_numpy(
+                    dtype=np.float64
+                ),
+                "residual": solution.residuals,
+            }
+        ),
     )
+
+
+def node_diagnostics(
+    result: PlateauInversion,
+    *,
+    min_observations: int = 20,
+    threshold: float = 3.0,
+) -> tuple[Any, Any]:
+    """Where the nodes could be refined or thinned. The modeller decides.
+
+    Returns two tables. ``intervals``, one row per interval between nodes:
+    ``low_km``, ``high_km``, ``observations``, and ``bend`` with ``bend_t``,
+    the size and t-value of the residuals' bump between the two nodes
+    (``c`` in ``residual = a + b t + c t (1 - t)``, ``t`` the position across
+    the interval in the interpolation coordinate). A curve bending between
+    nodes leaves such a bump, which straight-line interpolation cannot fit.
+    ``split_km`` is the interval's middle where ``|bend_t| > threshold`` with
+    at least ``min_observations``, and ``nan`` elsewhere.
+
+    ``nodes``, one row per node: ``distance_km``, ``off_line`` (the node's
+    value minus the line through its two neighbours) and ``off_line_z`` (that
+    over the node's standard error). ``removable`` marks interior nodes with
+    ``|off_line_z| < 1``: dropping one changes the curve by less than its
+    error there.
+    """
+    import pandas as pd  # noqa: PLC0415
+
+    nodes = result.spreading["distance_km"].to_numpy(dtype=np.float64)
+    log_axis = result.interpolation == "log_distance"
+    axis = np.log10(nodes) if log_axis else nodes
+    obs = result.observations
+    x = obs["distance_km"].to_numpy(dtype=np.float64)
+    x = np.log10(x) if log_axis else x
+    r = obs["residual"].to_numpy(dtype=np.float64)
+
+    rows = []
+    for i in range(nodes.size - 1):
+        inside = (x >= axis[i]) & (x <= axis[i + 1])
+        n = int(inside.sum())
+        bend = bend_t = np.nan
+        if n >= 4:
+            t = (x[inside] - axis[i]) / (axis[i + 1] - axis[i])
+            design = np.column_stack([np.ones(n), t, t * (1.0 - t)])
+            coef, _, rank, _ = np.linalg.lstsq(design, r[inside], rcond=None)
+            if rank == 3:
+                fitted = design @ coef
+                s2 = float(np.sum((r[inside] - fitted) ** 2)) / (n - 3)
+                cov = s2 * np.linalg.inv(design.T @ design)
+                bend = float(coef[2])
+                bend_t = bend / float(np.sqrt(cov[2, 2])) if cov[2, 2] > 0 else np.nan
+        middle = (
+            10 ** (0.5 * (axis[i] + axis[i + 1]))
+            if log_axis
+            else 0.5 * (axis[i] + axis[i + 1])
+        )
+        split = (
+            float(middle)
+            if n >= min_observations and np.isfinite(bend_t) and abs(bend_t) > threshold
+            else np.nan
+        )
+        rows.append(
+            {
+                "low_km": float(nodes[i]),
+                "high_km": float(nodes[i + 1]),
+                "observations": n,
+                "bend": bend,
+                "bend_t": bend_t,
+                "split_km": split,
+            }
+        )
+    intervals = pd.DataFrame(rows)
+
+    g = result.spreading["log10_g"].to_numpy(dtype=np.float64)
+    err = result.spreading["stderr"].to_numpy(dtype=np.float64)
+    off = np.full(nodes.size, np.nan)
+    for i in range(1, nodes.size - 1):
+        line = np.interp(axis[i], [axis[i - 1], axis[i + 1]], [g[i - 1], g[i + 1]])
+        off[i] = g[i] - line
+    with np.errstate(invalid="ignore", divide="ignore"):
+        z = off / err
+    node_table = pd.DataFrame(
+        {
+            "distance_km": nodes,
+            "off_line": off,
+            "off_line_z": z,
+            "removable": np.abs(z) < 1.0,
+        }
+    )
+    return intervals, node_table
+
+
+def bootstrap_plateau(
+    table: Any,
+    *,
+    draws: int = 200,
+    resample: Literal["event", "row"] = "event",
+    seed: int | None = None,
+    misfit: Misfit | str = "least_squares",
+    algorithm: Algorithm | str = "direct",
+    **options: Any,
+) -> Any:
+    """Bootstrap error bars for :func:`invert_plateau`'s blocks.
+
+    Each draw takes whole events with replacement (``resample="event"``, the
+    default) or single observations (``"row"``), and the events of known Mw
+    in every draw, their own observations drawn again. ``smoothing="auto"``
+    is picked once, on all the data, and held for every draw. Returns a
+    :class:`~specmod.inversion.bootstrap.Bootstrap` with blocks ``"source"``,
+    ``"spreading"`` and ``"site"``.
+
+    A draw is solved as weights on the original observations, each weight
+    the number of times that observation was drawn, so every draw has the
+    same shape and reuses JAX's compiled operations. An observation not drawn
+    keeps a weight of 1e-8; an event or station with no observation drawn is
+    left out of that draw's statistics.
+    """
+    from .bootstrap import Bootstrap, multiplicities  # noqa: PLC0415
+
+    smoothing = options.pop("smoothing", "auto")
+    factors = options.pop("smoothing_factors", SMOOTHING_FACTORS)
+    if smoothing == "auto":
+        smoothing = scan_smoothing(
+            table, factors, misfit=misfit, algorithm=algorithm, **options
+        ).pick
+    event_column = options.get("event_column", "event")
+    station_column = options.get("station_column", "station")
+    frame = _prepared(
+        table,
+        event_column=event_column,
+        station_column=station_column,
+        distance_column=options.get("distance_column", "rhyp"),
+        plateau_column=options.get("plateau_column", "llpsp"),
+    )
+    known = list(options.get("known_mw", {}))
+    rng = np.random.default_rng(seed)
+    collected: dict[str, dict[Hashable, list[float]]] = {}
+    failed = 0
+    for _ in range(draws):
+        counts = multiplicities(
+            frame,
+            rng,
+            groups=event_column if resample == "event" else None,
+            always=known if resample == "event" else (),
+        )
+        weighted = frame.assign(_bootstrap_weight=np.where(counts > 0, counts, 1e-8))
+        problem, used = plateau_problem(
+            weighted,
+            **{
+                **options,
+                "smoothing": float(smoothing),
+                "weight_column": "_bootstrap_weight",
+            },
+        )
+        try:
+            solution = problem.solve(misfit, algorithm)
+        except (ValueError, KeyError):
+            failed += 1
+            continue
+        drawn = used["_bootstrap_weight"] >= 1.0
+        present = {
+            SOURCE: set(used.loc[drawn, event_column]),
+            SITE: set(used.loc[drawn, station_column]),
+        }
+        for block, labels in solution.labels.items():
+            store = collected.setdefault(block, {})
+            for label, value in zip(labels, solution.parameters[block], strict=True):
+                if block in present and label not in present[block]:
+                    continue
+                store.setdefault(label, []).append(float(value))
+    values = {
+        block: {label: np.asarray(v) for label, v in store.items()}
+        for block, store in collected.items()
+    }
+    return Bootstrap(values=values, draws=draws - failed, failed=failed)

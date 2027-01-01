@@ -42,8 +42,11 @@ $$\log_{10}\Omega_{ij} = \log_{10} M_{0,i} - \log_{10} K_i + g(R_{ij}) + S_j$$
 |---|---|---|
 | Solve | one linear least-squares solve under Lagrange constraints; no reweighting or outlier rejection | James: plain least squares. `lininvbox` does the same: one `scipy.linalg.lstsq` on the normal equations with the constraint rows |
 | Nodes | `n_nodes` (18) evenly spaced in $\log_{10} R$ over the data's distances, or the user's | James |
-| $g$ between nodes | linear in $\log_{10} R$ (`Tabulated` reads it back the same way); `interpolation="distance"` makes it linear in $R$ | open question 2 |
-| Smoothing | rows $\alpha\,D^\mathsf{T}D\,g$, $D$ the first difference between neighbouring nodes: second differences inside, first differences at the ends. `smoothing_operator="differences"` adds first- and second-difference rows separately | between nodes: James. The $D^\mathsf{T}D$ form is `lininvbox`'s; open question 3 |
+| $g$ between nodes | linear in $\log_{10} R$ (`Tabulated` reads it back the same way); `interpolation="distance"` makes it linear in $R$ | James: the Magna inversion used an earlier version of the Yellowstone code, so linear in $R$ is likely there, not confirmed |
+| Smoothing | rows $\alpha\,D^\mathsf{T}D\,g$, $D$ the first difference between neighbouring nodes: second differences inside, first differences at the ends. `smoothing_operator="differences"` adds first- and second-difference rows separately | between nodes: James. The $D^\mathsf{T}D$ form is `lininvbox`'s, and likely Magna's 1.35, not confirmed |
+| Node refinement | `node_diagnostics` tests the residuals for a bend between each pair of nodes and suggests a node where the data support one; it marks nodes on the line through their neighbours as removable. `with_nodes` adds and removes them. Nothing is changed without the modeller | James: nodes are log-spaced for geometric spreading; more may be needed where G(R) is complex, fewer where it changes little |
+| Error bars | analytic, or `bootstrap_plateau`: whole events drawn with replacement (the default) or single observations; events of known Mw kept in every draw with their own rows redrawn | suggested, built |
+| ML anchor | `terms.value_at` fixes an interpolated curve at one distance; `anchors.hutton_boore_1987` gives $-\log_{10} A_0$ (3.0 at 100 km, 1.99 at 17 km) | suggested, built |
 | Smoothing weight | `"auto"`: the largest curvature of the log-log L-curve over 20 factors from 0.01 to 5, with the curve kept for plotting; a number overrides it | James: Magna's 1.35 was picked by eye |
 | $K$ | per event from a `LayeredMedium` at the source depth; `MediumConstants` otherwise, and for an event without a depth | James |
 | Constraints | events of known Mw tied through $\log_{10} M_0 = 1.5 M_w + 9.1$; $\sum S_j = 0$. Either exact or within a stated uncertainty | the Magna notes |
@@ -56,33 +59,33 @@ Checked two ways:
   (the guide's worked example, and `tests/test_inversion.py`). The Ω database
   is missing (Magna open question 1), so the published tables cannot yet be
   rebuilt from the paper's own data.
-- **The Yellowstone ML model** (`sgjholt/YPMLRecalibration`, MIT). Its
-  7,728 amplitudes, with $\alpha = 21.886$, $\sum S_j = 0$ and four ML fixed
-  to moment-tensor Mw, give the published distance correction, 1,383 ML and
-  20 station corrections to within $5.2\times10^{-11}$, the rounding of the
-  stored values (`tests/test_inversion_ypml.py`). That model interpolates
-  linearly in $R$ and smooths with $D^\mathsf{T}D$.
+- **The Yellowstone ML model** (`sgjholt/YPMLRecalibration`, MIT), the
+  published `YPML-model-MLi-4-Sj-5`. Its 7,728 amplitudes, with
+  $\alpha = 21.886$, four ML fixed to moment-tensor Mw, four station
+  corrections fixed and $\sum S_j = 0$, give the published distance
+  correction to $5.0\times10^{-11}$, the 20 station corrections to
+  $4.8\times10^{-11}$ and the 1,383 ML to $5.7\times10^{-11}$, the rounding
+  of the stored values (`tests/test_inversion_ypml.py`). That model
+  interpolates linearly in $R$ and smooths with $D^\mathsf{T}D$.
 
-L-curve rules on the Yellowstone data, over its 50 factors from 0.1 to 500:
-largest curvature on log-log axes picks 104.6; `lininvbox`'s own
-`regularisation_optimiser` rule (smallest $|\Delta^2 \log_{10}$ roughness$|$)
-picks 7.7; the published model used 21.9, chosen by eye.
+L-curve rules on the Yellowstone data, over its 50 factors from 0.1 to 500.
+With the published model's constraints, largest curvature on log-log axes
+and `lininvbox`'s own `regularisation_optimiser` rule (smallest
+$|\Delta^2 \log_{10}$ roughness$|$) both pick 87.9; with the preliminary
+model's (no station corrections fixed), they pick 104.6 and 7.7. The
+published model used 21.9, chosen by eye.
 
-### Open questions
+### The Magna inversion, as answered
 
-Each changes the numbers.
-
-1. **The Magna data selection.** "Stations with Ω from at least five
-   events; events with at least three stations spanning a fifth of
-   4.5–400 km, one of them UU.ASU4, UU.ASU5 or UU.NOQ." Applied once or
-   repeated until the counts stopped changing, and is the span in km or in
-   $\log_{10}$ km? Not built; `coverage` gives the counts the rules need.
-2. **Interpolation in Magna's inversion.** `lininvbox` interpolates linearly
-   in $R$. If the Magna inversion used it, `interpolation="distance"`
-   reproduces it.
-3. **Whether Magna's 1.35 is a $D^\mathsf{T}D$ weight.** It carries over only
-   if the Magna inversion smoothed as `lininvbox` does; that it used
-   `lininvbox` is an assumption.
+- **Code**: an earlier version of the Yellowstone code. A reproduction of
+  G8 uses `interpolation="distance"`, `smoothing_operator="dtd"` and
+  `smoothing=1.35`; the first two are likely, not confirmed.
+- **Selection**: exploratory checks and the event selection came first, once,
+  then the inversion; distances in km. `coverage` and `limit_per_cell` give
+  the counts and the per-cell limit. Events are not dropped to improve the fit
+  without a reason the modeller can state.
+- **Nodes**: log-spaced, for geometric spreading; the spacing is refined where
+  the data show G(R) bending (`node_diagnostics`).
 
 **Events per cell.** `limit_per_cell` keeps the events with the most
 observations in each cell of a layout: a `RegularGrid` (the default in the
@@ -95,17 +98,17 @@ and 10 per cell repeat the published selection exactly: 1,383 events.
 `studies/ypml_recalibration/robust_synthetic.py`: synthetic $\log_{10} A$
 from the published Yellowstone model at its 7,728 observations, Gaussian
 noise 0.2, then 5% of the amplitudes offset by 0.5 to 1.5 in either
-direction; inverted as the model was ($\alpha = 21.886$, four ML fixed,
-$\sum S_j = 0$). Root mean square error of the distance correction over the
+direction; inverted as the model was ($\alpha = 21.886$, four ML and four
+station corrections fixed, $\sum S_j = 0$). Root mean square error of the distance correction over the
 39 nodes, four noise draws:
 
 | Seed | clean, least squares | clean, Huber | 5% bad, least squares | 5% bad, Huber |
 |---|---|---|---|---|
-| 0 | 0.038 | 0.024 | 0.065 | 0.039 |
-| 1 | 0.064 | 0.073 | 0.051 | 0.057 |
-| 2 | 0.032 | 0.025 | 0.138 | 0.018 |
-| 3 | 0.044 | 0.022 | 0.036 | 0.024 |
-| mean | 0.045 | 0.036 | 0.073 | 0.035 |
+| 0 | 0.041 | 0.023 | 0.063 | 0.035 |
+| 1 | 0.060 | 0.067 | 0.047 | 0.051 |
+| 2 | 0.037 | 0.025 | 0.131 | 0.015 |
+| 3 | 0.037 | 0.020 | 0.045 | 0.022 |
+| mean | 0.044 | 0.034 | 0.072 | 0.031 |
 
 Huber halves the mean error with bad amplitudes, though not in every draw.
 Its lower error on clean data comes from the smoothing: down-weighted data

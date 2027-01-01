@@ -143,7 +143,20 @@ degree of freedom; `solve(scale_covariance=False)` leaves them unscaled for
 `roughness(block, order, coordinate)` returns first or second differences,
 between neighbouring values or divided by the spacing of `coordinate`.
 `sum_to_zero(block)` and `equal_to(block, indices, values)` cover the other
-common constraints.
+common constraints. `value_at(block, nodes, at, value, log=)` fixes a block
+of node values, interpolated, at one position: in a local-magnitude
+inversion, $\log_{10} A = \log_{10} A_0(R) + M_L - S_j$, it anchors
+$\log_{10} A_0$ at a distance instead of fixing magnitudes.
+`anchors.hutton_boore_1987(r)` gives $-\log_{10} A_0$ of Hutton and Boore
+(1987): 3.0 at 100 km, 1.99 at 17 km.
+
+```python
+from specmod.inversion.anchors import hutton_boore_1987
+from specmod.inversion.terms import value_at
+
+anchor = hard("ML at 17 km", value_at("logA0", [5.0, 17.0, 100.0], 17.0, -hutton_boore_1987(17.0)))
+print(hutton_boore_1987([17.0, 100.0]).round(3))
+```
 
 ## Nonlinear terms
 
@@ -437,6 +450,57 @@ A pick at either end of the factors scanned raises a warning: widen
 without the final solve; `pick_smoothing(curve_table)` applies the rule to
 any table with `smoothing`, `mse` and `roughness`.
 
+### Nodes
+
+`node_diagnostics(result)` returns two tables for the modeller to act on;
+nothing is changed automatically.
+
+| Table | Rows | Columns |
+|---|---|---|
+| intervals | one per interval between nodes | `low_km`, `high_km`, `observations`, `bend`, `bend_t`, `split_km` |
+| nodes | one per node | `distance_km`, `off_line`, `off_line_z`, `removable` |
+
+Between two nodes $g$ is a straight line. A curve that bends there leaves a
+bump in the residuals across the interval: `bend` is $c$ in
+$\text{residual} = a + b\,t + c\,t(1-t)$, $t$ the position across the
+interval, and `bend_t` its t-value. `split_km` is the interval's middle where
+`|bend_t|` exceeds `threshold` (3) with at least `min_observations` (20).
+`off_line` is a node's value minus the line through its neighbours;
+`removable` marks interior nodes within one standard error of that line.
+`with_nodes(nodes, add=, remove=)` applies the changes chosen.
+
+```python
+from specmod.inversion import node_diagnostics, with_nodes
+
+intervals, node_table = node_diagnostics(result)
+print(intervals[["low_km", "high_km", "observations", "bend_t", "split_km"]].round(2))
+print(node_table[["distance_km", "off_line_z", "removable"]].round(2).head())
+refined = with_nodes(nodes, add=intervals["split_km"])
+```
+
+### Bootstrap error bars
+
+`bootstrap_plateau(table, draws=200, resample="event", **options)` inverts
+`draws` copies of the table drawn with replacement, whole events at a time
+(`resample="event"`) or single observations (`"row"`), and returns each
+parameter's spread over the draws. Events of known Mw are in every draw, with
+their own observations drawn again. `smoothing="auto"` is picked once, on all
+the data. Each draw is solved as weights on the original observations (the
+number of times each was drawn), so every draw reuses JAX's compiled
+operations. The spread needs no formula, so it serves any misfit and
+algorithm. `bootstrap(solve, table, ...)` does the same for any problem,
+given a function that builds and solves it for one draw.
+
+```python
+from specmod.inversion import bootstrap_plateau
+
+spread = bootstrap_plateau(
+    table, draws=30, seed=0, nodes_km=nodes, known_mw=known, smoothing=1.35
+)
+compare = spread.table("spreading").assign(analytic=result.spreading["stderr"])
+print(compare[["label", "stderr", "analytic"]].round(3).head())
+```
+
 ## Worked example: Magna's published G(R) and station corrections
 
 Plateaus generated from the Magna paper's $G(R)$ (Table S3,
@@ -492,7 +556,9 @@ and the misfit equals the noise.
 ## Worked example: the Yellowstone ML model
 
 The Yellowstone ML recalibration inverted 7,728 amplitudes for a distance
-correction at 39 nodes, an ML per event and a correction per station. Its
+correction at 39 nodes, an ML per event and a correction per station, with
+four ML fixed to moment-tensor Mw, four station corrections fixed and the
+corrections summing to zero. Its
 amplitudes and published model are committed under
 `studies/ypml_recalibration/reference/` (MIT licence; the README there gives
 the source and hashes). Written as terms and constraints here, the same
@@ -514,6 +580,9 @@ event, events = codes(amplitudes["Evid"].astype(str), labels=list(published["MLi
 station, stations = codes(amplitudes["Net"] + "." + amplitudes["Sta"], labels=list(published["Sj"]))
 fixed = np.array([events.index(e) for e in published["MLi_constraints"]])
 fixed_ml = np.array(list(published["MLi_constraints"].values()))
+fixed_sj = {k: v for k, v in published["Sj_constraints"].items() if k != "SUM"}
+sj_index = np.array([stations.index(s) for s in fixed_sj])
+sj_value = np.array(list(fixed_sj.values()))
 
 ypml = Problem(
     parameters={"logA0n": ypml_nodes.tolist(), "MLi": events, "Sj": stations},
@@ -527,6 +596,7 @@ ypml = Problem(
     constraints=[
         hard("Sj sum", lambda p: jnp.sum(p["Sj"])[None]),
         hard("known ML", lambda p: p["MLi"][fixed] - fixed_ml),
+        hard("known Sj", lambda p: p["Sj"][sj_index] - sj_value),
         soft("smoothing", dtd("logA0n"), sigma=1.0 / published["alpha"]),
     ],
 ).solve()

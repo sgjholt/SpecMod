@@ -111,6 +111,7 @@ shows them in use.
 .. automodule:: specmod.inversion
 .. automodule:: specmod.inversion.terms
 .. automodule:: specmod.inversion.solvers
+.. automodule:: specmod.inversion.anchors
 ```
 
 ## Output
