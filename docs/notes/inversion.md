@@ -21,8 +21,10 @@ imports it.
 | Term | `fn(params, data) -> prediction`, one value per observation; the prediction is the sum of the terms |
 | Constraint | `fn(params) -> vector`; **hard** holds exactly (Lagrange multipliers), **soft** adds `vector / sigma` to the residuals |
 | Matrix | `jax.jacfwd` of the prediction and of each constraint; no term builds one |
-| Solve | Gauss-Newton; each step solves the KKT system of the constrained linear least-squares problem. A linear model converges in one step |
-| Uncertainty | $Z (Z^\mathsf{T} A^\mathsf{T} A Z)^{-1} Z^\mathsf{T}$, $Z$ spanning the hard constraints' null space, scaled by $\chi^2/\nu$ unless asked not to |
+| Solve | `solve(misfit, algorithm)`, chosen separately (`specmod.inversion.solvers`). Misfits: least squares (default), Huber, L1, or the modeller's loss function. Algorithms: direct (default; Gauss-Newton with an exact KKT solve per step, iteratively reweighted for robust misfits), conjugate gradients, L-BFGS, Metropolis sampling, or the modeller's own through `Algorithm`/`Objective` |
+| Hard constraints per algorithm | direct: exact; L-BFGS and Metropolis: exact when linear (solved in their null space), a nonlinear one raises; conjugate gradients: refused. Never dropped |
+| Standard errors per misfit | least squares: the constrained normal matrix; Huber: Huber's asymptotic covariance; Metropolis: the samples; anything else: `nan` |
+| Least-squares uncertainty | $Z (Z^\mathsf{T} A^\mathsf{T} A Z)^{-1} Z^\mathsf{T}$, $Z$ spanning the hard constraints' null space, scaled by $\chi^2/\nu$ unless asked not to |
 | Identifiability | SVD of the stacked data, soft and hard rows at the starting values. Reports the number of free directions, the labels they move, and named uniform shifts between whole blocks. `solve()` raises on any free direction |
 | Precision | float64 inside every call, through JAX's `enable_x64` context; the caller's setting is restored |
 
@@ -87,6 +89,31 @@ observations in each cell of a layout: a `RegularGrid` (the default in the
 guide), evenly spaced `VoronoiCells`, or any layout, function or label
 column the modeller supplies. On the Yellowstone events, a 34 × 34 × 5 grid
 and 10 per cell repeat the published selection exactly: 1,383 events.
+
+### Least squares against Huber
+
+`studies/ypml_recalibration/robust_synthetic.py`: synthetic $\log_{10} A$
+from the published Yellowstone model at its 7,728 observations, Gaussian
+noise 0.2, then 5% of the amplitudes offset by 0.5 to 1.5 in either
+direction; inverted as the model was ($\alpha = 21.886$, four ML fixed,
+$\sum S_j = 0$). Root mean square error of the distance correction over the
+39 nodes, four noise draws:
+
+| Seed | clean, least squares | clean, Huber | 5% bad, least squares | 5% bad, Huber |
+|---|---|---|---|---|
+| 0 | 0.038 | 0.024 | 0.065 | 0.039 |
+| 1 | 0.064 | 0.073 | 0.051 | 0.057 |
+| 2 | 0.032 | 0.025 | 0.138 | 0.018 |
+| 3 | 0.044 | 0.022 | 0.036 | 0.024 |
+| mean | 0.045 | 0.036 | 0.073 | 0.035 |
+
+Huber halves the mean error with bad amplitudes, though not in every draw.
+Its lower error on clean data comes from the smoothing: down-weighted data
+rows give the fixed $\alpha$ more influence, and the true curve is smooth.
+With the smoothing off (the guide's bad-amplitudes example, six draws), the
+two misfits agree on clean data (0.031–0.053 against 0.032–0.056) and Huber
+wins every draw with 5% bad data (0.035–0.078 against 0.127–0.177). A
+robust misfit needs its own smoothing pick.
 
 ## Generalised inversion (planned)
 

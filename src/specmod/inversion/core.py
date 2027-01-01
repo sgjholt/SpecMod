@@ -12,8 +12,8 @@ constraint.
 
 :meth:`Problem.check` reports what the data and constraints leave
 undetermined before anything is solved. :meth:`Problem.solve` runs
-Gauss-Newton steps, each an equality-constrained linear least-squares solve;
-a problem linear in its parameters converges on the first step.
+least squares by a direct solve by default; the misfit and the algorithm are
+chosen separately (:mod:`specmod.inversion.solvers`).
 
 Arithmetic is in float64: every call into JAX runs with 64-bit types enabled
 and restores the caller's setting afterwards.
@@ -25,12 +25,15 @@ import contextlib
 import itertools
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+
+if TYPE_CHECKING:  # pragma: no cover
+    from .solvers import Algorithm, Misfit
 
 __all__ = [
     "Constraint",
@@ -162,9 +165,9 @@ class Identifiability:
 class Solution:
     """The fitted parameters, their standard errors, and the fit's residuals.
 
-    ``stderr`` is the square root of the covariance diagonal: the inverse of
-    the constrained normal matrix, scaled by the data misfit per degree of
-    freedom unless the problem was solved with ``scale_covariance=False``.
+    ``stderr`` is the square root of the covariance diagonal, as the misfit and
+    algorithm give it (see :mod:`specmod.inversion.solvers`), and ``nan``
+    where they give none.
     """
 
     parameters: Mapping[str, NDArray[np.float64]]
@@ -178,7 +181,14 @@ class Solution:
     degrees_of_freedom: int
     iterations: int
     converged: bool
-    identifiability: Identifiability
+    #: The check run before solving, or ``None`` when it was skipped.
+    identifiability: Identifiability | None
+    #: The misfit and algorithm, as ``"least_squares, direct"``.
+    method: str = "least_squares, direct"
+    #: The scale the residuals were divided by, besides ``sigma``.
+    scale: float = 1.0
+    #: One row of parameters per sample, from a sampling algorithm.
+    samples: NDArray[np.float64] | None = field(default=None, repr=False)
 
     def table(self, block: str) -> Any:
         """One block as a DataFrame: ``label``, ``value``, ``stderr``."""
@@ -439,46 +449,94 @@ class Problem:
 
     def solve(
         self,
+        misfit: Misfit | str = "least_squares",
+        algorithm: Algorithm | str = "direct",
         *,
-        max_iterations: int = 20,
-        tolerance: float = 1e-10,
+        check: bool | None = None,
         scale_covariance: bool = True,
     ) -> Solution:
-        """Gauss-Newton steps under the hard constraints, to convergence.
+        """Minimise ``misfit`` over the data, plus the soft constraints, with
+        ``algorithm``, holding the hard constraints.
 
-        Raises :class:`UnderdeterminedError`, naming what is free, when
-        :meth:`check` finds an undetermined direction. ``tolerance`` is on the
-        step, relative to the parameters. ``scale_covariance`` multiplies the
+        ``misfit``: ``"least_squares"`` (the default), ``"huber"``, ``"l1"``,
+        or a :class:`~specmod.inversion.solvers.Misfit`. ``algorithm``:
+        ``"direct"`` (the default), ``"cg"``, ``"lbfgs"``, ``"metropolis"``,
+        or any :class:`~specmod.inversion.solvers.Algorithm`; the table in
+        :mod:`specmod.inversion.solvers` says which hold hard constraints and
+        which give standard errors. An algorithm that cannot hold the hard
+        constraints raises.
+
+        ``check`` runs :meth:`check` first and raises
+        :class:`UnderdeterminedError` naming what is free; by default it runs
+        for every algorithm but conjugate gradients, which exists for problems
+        too large for it. ``scale_covariance`` multiplies a least-squares
         covariance by the misfit per degree of freedom, for ``sigma`` known
         only in relative terms.
         """
-        report = self.check()
-        if not report.determined:
+        from .solvers import (  # noqa: PLC0415
+            ConjugateGradients,
+            Direct,
+            LeastSquares,
+            Objective,
+            get_algorithm,
+            get_misfit,
+        )
+
+        chosen_misfit = get_misfit(misfit)
+        chosen = get_algorithm(algorithm)
+        hard_names = [c.name for c in self.constraints if c.is_hard]
+        if hard_names and not chosen.holds_hard_constraints:
+            raise ValueError(
+                f"the {chosen.name!r} algorithm cannot hold exact constraints, and "
+                f"this problem has {hard_names}. Make them soft with soft(name, fn, "
+                f"sigma), or choose an algorithm that holds them"
+            )
+        run_check = (
+            not isinstance(chosen, ConjugateGradients) if check is None else check
+        )
+        report = self.check() if run_check else None
+        if report is not None and not report.determined:
             raise UnderdeterminedError(str(report))
 
-        x = self.initial.copy()
-        converged = False
-        iterations = 0
-        for iterations in range(1, max_iterations + 1):  # noqa: B007
-            residual, jacobian, _, hard_value, hard_jacobian = self._linearise(x)
-            step = _constrained_step(jacobian, residual, hard_jacobian, -hard_value)
-            x = x + step
-            if np.linalg.norm(step) <= tolerance * (1.0 + np.linalg.norm(x)):
-                converged = True
-                break
+        with float64():
+            scale = chosen_misfit.scale
+            if scale is None:
+                start = Objective(self, LeastSquares(), 1.0, self.initial.copy())
+                u = start.residuals(Direct().run(start).x)
+                mad = float(np.median(np.abs(u - np.median(u))))
+                scale = 1.4826 * mad if mad > 0 else 1.0
+            objective = Objective(
+                self, chosen_misfit, float(scale), self.initial.copy()
+            )
+            result = chosen.run(objective)
+            x = np.asarray(result.x, dtype=np.float64)
+            predict = self._predict_fn()
+            prediction = np.asarray(jnp.ravel(predict(jnp.asarray(x))))
+            hard_fn = self._constraint_fn([c for c in self.constraints if c.is_hard])
+            hard_jacobian = np.asarray(
+                jax.jacfwd(hard_fn)(jnp.asarray(x)), dtype=np.float64
+            ).reshape(-1, self.n_parameters)
 
-        residual, jacobian, data_residual, hard_value, hard_jacobian = self._linearise(
-            x
-        )
+        data_residual = self.observed.ravel() - prediction
         n_data = self.observed.size
         n_hard = int(np.linalg.matrix_rank(hard_jacobian)) if hard_jacobian.size else 0
         dof = n_data - (self.n_parameters - n_hard)
         weighted = data_residual / self.sigma.ravel()
         chi2 = float(weighted @ weighted)
-        covariance = _constrained_covariance(jacobian, hard_jacobian)
-        if scale_covariance and dof > 0:
-            covariance = covariance * (chi2 / dof)
+        if result.covariance is None:
+            covariance = np.full((self.n_parameters, self.n_parameters), np.nan)
+        else:
+            covariance = np.asarray(result.covariance, dtype=np.float64)
+            least_squares = isinstance(chosen_misfit, LeastSquares)
+            if (
+                least_squares
+                and result.samples is None
+                and scale_covariance
+                and dof > 0
+            ):
+                covariance = covariance * (chi2 / dof)
         errors = np.sqrt(np.clip(np.diag(covariance), 0.0, None))
+        errors[np.isnan(np.diag(covariance))] = np.nan
 
         def split(vector: NDArray[np.float64]) -> dict[str, NDArray[np.float64]]:
             return {
@@ -494,41 +552,10 @@ class Problem:
             residuals=data_residual.reshape(self.observed.shape),
             misfit=float(np.sqrt(chi2 / n_data)),
             degrees_of_freedom=dof,
-            iterations=iterations,
-            converged=converged,
+            iterations=result.iterations,
+            converged=result.converged,
             identifiability=report,
+            method=f"{chosen_misfit.name}, {chosen.name}",
+            scale=float(scale),
+            samples=result.samples,
         )
-
-
-def _constrained_step(
-    jacobian: NDArray[np.float64],
-    residual: NDArray[np.float64],
-    hard_jacobian: NDArray[np.float64],
-    hard_target: NDArray[np.float64],
-) -> NDArray[np.float64]:
-    """``argmin |A d - r|`` subject to ``C d = t``, through the KKT system."""
-    n = jacobian.shape[1]
-    normal = jacobian.T @ jacobian
-    rhs = jacobian.T @ residual
-    m = hard_jacobian.shape[0]
-    if m == 0:
-        return np.asarray(np.linalg.solve(normal, rhs), dtype=np.float64)
-    kkt = np.block([[normal, hard_jacobian.T], [hard_jacobian, np.zeros((m, m))]])
-    solution = np.linalg.lstsq(kkt, np.concatenate([rhs, hard_target]), rcond=None)[0]
-    result: NDArray[np.float64] = solution[:n]
-    return result
-
-
-def _constrained_covariance(
-    jacobian: NDArray[np.float64], hard_jacobian: NDArray[np.float64]
-) -> NDArray[np.float64]:
-    """``Z (Zᵀ AᵀA Z)⁻¹ Zᵀ``, with ``Z`` spanning the hard constraints' null space."""
-    n = jacobian.shape[1]
-    if hard_jacobian.size:
-        _, singular, vt = np.linalg.svd(hard_jacobian, full_matrices=True)
-        rank = int(np.sum(singular > NULL_TOLERANCE * singular[0]))
-        basis = vt[rank:].T
-    else:
-        basis = np.eye(n)
-    reduced = basis.T @ (jacobian.T @ jacobian) @ basis
-    return np.asarray(basis @ np.linalg.inv(reduced) @ basis.T, dtype=np.float64)

@@ -6,6 +6,9 @@ installs JAX.
 - :class:`Problem`, :class:`Term`, :func:`hard`, :func:`soft`: build any
   linear or nonlinear least-squares model from functions.
 - :mod:`specmod.inversion.terms`: ready-made terms and constraints.
+- :mod:`specmod.inversion.solvers`: the misfit (least squares, Huber, L1,
+  your own) and the algorithm (direct, conjugate gradients, L-BFGS,
+  Metropolis sampling, your own), chosen separately in :meth:`Problem.solve`.
 - :func:`invert_plateau`: spreading and site terms from long-period plateaus.
 - :func:`coverage`, :func:`plot_coverage`, :func:`distance_nodes`: what the
   observations reach, before inverting.
@@ -49,15 +52,33 @@ from .plateau import (
     plateau_problem,
     scan_smoothing,
 )
+from .solvers import (
+    L1,
+    LBFGS,
+    ConjugateGradients,
+    CustomMisfit,
+    Direct,
+    Huber,
+    LeastSquares,
+    Metropolis,
+)
 
 __all__ = [
+    "L1",
+    "LBFGS",
     "SMOOTHING_FACTORS",
     "CellLayout",
     "CellSelection",
+    "ConjugateGradients",
     "Constraint",
     "Coverage",
+    "CustomMisfit",
+    "Direct",
+    "Huber",
     "Identifiability",
     "LCurve",
+    "LeastSquares",
+    "Metropolis",
     "PlateauInversion",
     "Problem",
     "RegularGrid",
