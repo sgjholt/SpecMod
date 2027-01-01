@@ -21,6 +21,7 @@ import jax.numpy as jnp
 
 from specmod.inversion import (
     Problem,
+    Projection,
     RegularGrid,
     Term,
     VoronoiCells,
@@ -30,11 +31,11 @@ from specmod.inversion import (
 from specmod.inversion.field import (
     Covariance,
     covariance_prior,
+    field_table,
     krige,
     mean_field,
     path_integral,
     path_lengths,
-    project,
 )
 
 
@@ -72,16 +73,6 @@ class TestPathLengths:
             cube, [[0.5, 0.5, 0.001]], [[0.5, 0.5, 2.0]], 8, step=0.01
         )
         assert lengths[0][[0, 1]].tolist() == pytest.approx([1.0, 1.0], abs=0.01)
-
-    def test_projection_distances(self) -> None:
-        """One degree of longitude at 44 degrees N is 111.19*cos(44 degrees) km;
-        points on the origin's meridian have no east offset.
-        """
-        east_north = project([-111.0, -110.0], [44.0, 44.0], origin=(-111.0, 44.0))
-        assert east_north[1][0] == pytest.approx(
-            111.19 * np.cos(np.radians(44)), rel=1e-3
-        )
-        assert east_north[0].tolist() == pytest.approx([0.0, 0.0])
 
 
 class TestCovarianceAndKriging:
@@ -151,6 +142,20 @@ class TestCovarianceAndKriging:
         assert field.tolist() == [1.0, 3.0]
         with pytest.raises(ValueError, match="layout"):
             mean_field([(layout.centres, [1.0, 3.0])], [[0.5]])
+
+
+def test_a_field_converts_back_to_longitude_and_latitude() -> None:
+    """field_table inverts the projection: the origin of a projection centred
+    on (-112, 41) is (-112, 41), and the CRS is kept with the values."""
+    projection = Projection("+proj=aeqd +lat_0=41 +lon_0=-112 +datum=WGS84 +units=m")
+    table = field_table(
+        projection, [[0.0, 0.0], [10.0, 0.0]], [1.0, 2.0], variance=[0.1, 0.2]
+    )
+    assert table.loc[0, "lon"] == pytest.approx(-112.0)
+    assert table.loc[0, "lat"] == pytest.approx(41.0)
+    assert table.loc[1, "lon"] > -112.0
+    assert table["value"].tolist() == [1.0, 2.0]
+    assert "PROJCRS" in table.attrs["crs"]
 
 
 class TestConjugateGradients:

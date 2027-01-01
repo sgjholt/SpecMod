@@ -26,6 +26,7 @@ imports it.
 | Standard errors per misfit | least squares: the constrained normal matrix; Huber: Huber's asymptotic covariance; Metropolis: the samples; anything else: `nan` |
 | Least-squares uncertainty | $Z (Z^\mathsf{T} A^\mathsf{T} A Z)^{-1} Z^\mathsf{T}$, $Z$ spanning the hard constraints' null space, scaled by $\chi^2/\nu$ unless asked not to |
 | Identifiability | SVD of the stacked data, soft and hard rows at the starting values. Reports the number of free directions, the labels they move, and named uniform shifts between whole blocks. `solve()` raises on any free direction |
+| Coordinates | `Projection`, with pyproj: azimuthal equidistant on WGS84 centred on the data by default, or any projected CRS; east, north and depth in km for Voronoi cells, kriging and paths; `inverse` and `to_wkt` for results. Source-station distance and azimuth stay geodesic. Largest error against WGS84 geodesics for random pairs within 400 km of Magna: under 0.3 km centred equidistant, over 10 km for flat km-per-degree scaling (`tests/test_inversion_geo.py`) |
 | Precision | float64 inside every call, through JAX's `enable_x64` context; the caller's setting is restored |
 
 The dense Jacobian is one column per parameter. Solve times in the
@@ -142,6 +143,7 @@ $$\log_{10} A_{ij}(f) = \log_{10} E_i(f) + \log_{10} P(R_{ij}, f) + \log_{10} Z_
 | Piece | Built as |
 |---|---|
 | Cells | any layout from `specmod.inversion.cells`: `RegularGrid`, `VoronoiCells` (even or random), or the modeller's own, in 2D or 3D |
+| Coordinates | east, north and depth in km from a `Projection` (azimuthal equidistant centred on the data by default); a straight path in it stands for the source-station geodesic, within 0.01 km in length over the Yellowstone paths; `field_table` converts a field back to longitude and latitude with the CRS |
 | Path term | `path_lengths` gives each straight path's length in each cell (pieces no longer than `step`, each in the cell of its midpoint); `path_integral` is $L q$ |
 | Continuous field | `krige`: ordinary or simple kriging of cell values to any points, with each value's variance added to the diagonal; resampling to another grid is kriging to its centres |
 | Several layouts | `mean_field`: the mean of layouts' solutions, each kriged to common points |
@@ -159,23 +161,25 @@ On 2,500 Yellowstone event-to-station paths
 (`studies/ypml_recalibration/field_synthetic.py`, defaults): a Matérn 3/2
 field with correlation length 80 km on a 4 km grid, noise of 10% of the
 data's standard deviation, 100 even Voronoi cells with prior standard
-deviation 0.5 per cell. Error relative to the field's standard deviation,
-over the 1,329 grid cells a path crosses:
+deviation 0.5 per cell. Stations, events, cells and grid are in km in an
+azimuthal equidistant projection centred on the data. Error relative to the
+field's standard deviation, over the 1,342 grid cells a path crosses, for
+three seeds (the seed sets the field, the noise and the layouts):
 
-| Method | Error |
-|---|---|
-| one layout, cell values | 1.01 |
-| one layout, kriged | 0.58 |
-| mean of 15 layouts, kriged | 0.29 |
-| covariance prior, true length | 0.13 |
-| covariance prior, half the length | 0.14 |
-| covariance prior, twice the length | 0.17 |
+| Method | Seed 0 | Seed 1 | Seed 2 | Mean |
+|---|---|---|---|---|
+| one layout, cell values | 0.78 | 0.32 | 0.59 | 0.56 |
+| one layout, kriged | 0.63 | 0.24 | 0.39 | 0.42 |
+| mean of 15 layouts, kriged | 0.40 | 0.25 | 0.33 | 0.33 |
+| covariance prior, true length | 0.29 | 0.10 | 0.14 | 0.17 |
+| covariance prior, half the length | 0.29 | 0.14 | 0.16 | 0.19 |
+| covariance prior, twice the length | 0.30 | 0.10 | 0.15 | 0.18 |
 
-The levels depend on the noise, correlation length, cell count and damping;
-one layout's cell values are the most sensitive to them (0.88 to 1.80 over
-eight settings tried). In all eight, one layout's cell values, one layout
-kriged and the mean of layouts came in that order, worst first; the prior,
-run at two of them, was best in both.
+The levels change from seed to seed (one layout's cell values from 0.32 to
+0.78) and with the noise, correlation length, cell count and damping. The
+prior is best in every seed; a length off by a factor of two costs up to
+0.04. The mean of layouts beats one kriged layout in seeds 0 and 2 and is
+slightly worse in seed 1 (0.25 against 0.24).
 
 Not built: curved rays.
 

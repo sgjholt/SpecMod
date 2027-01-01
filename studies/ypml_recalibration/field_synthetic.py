@@ -1,7 +1,8 @@
 """A 2D path-term synthetic on Yellowstone ray paths: four ways to recover a field.
 
-A random field (Matérn 3/2 covariance) on a 4 km grid is integrated along
-2,500 straight event-to-station paths drawn from the Yellowstone amplitudes,
+A random field (Matérn 3/2 covariance) on a 4 km grid, in an azimuthal
+equidistant projection centred on the data, is integrated along 2,500
+straight event-to-station paths drawn from the Yellowstone amplitudes,
 with Gaussian noise added. The field is then recovered four ways:
 
 1. on one layout of even Voronoi cells, each cell one value;
@@ -14,7 +15,7 @@ Each error is the root mean square difference from the field, over the grid
 cells at least one path crosses, divided by the field's standard deviation.
 
     python studies/ypml_recalibration/field_synthetic.py [--cells 100]
-        [--length 80] [--noise 0.1] [--damping 0.5] [--paths 2500]
+        [--length 80] [--noise 0.1] [--damping 0.5] [--paths 2500] [--seed 0]
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ import pandas as pd
 from specmod.inversion import (
     ConjugateGradients,
     Problem,
+    Projection,
     RegularGrid,
     Term,
     VoronoiCells,
@@ -39,7 +41,6 @@ from specmod.inversion.field import (
     krige,
     path_integral,
     path_lengths,
-    project,
 )
 
 REFERENCE = Path(__file__).resolve().parent / "reference"
@@ -55,6 +56,7 @@ def _arguments() -> argparse.Namespace:
     )
     parser.add_argument("--paths", type=int, default=2500)
     parser.add_argument("--layouts", type=int, default=15)
+    parser.add_argument("--seed", type=int, default=0, help="field, paths and noise")
     return parser.parse_args()
 
 
@@ -65,15 +67,14 @@ def main() -> None:
     events = pd.read_csv(REFERENCE / "events.csv")
     stations = pd.read_csv(REFERENCE / "stations.csv")
     rows = amplitudes.merge(events, on="Evid").merge(stations, on=["Net", "Sta"])
-    rng = np.random.default_rng(0)
+    rng = np.random.default_rng(args.seed)
     rows = rows.iloc[rng.choice(len(rows), args.paths, replace=False)]
 
-    origin = (
-        float(np.mean([*rows["EqLon"], *rows["SLon"]])),
-        float(np.mean([*rows["EqLat"], *rows["SLat"]])),
+    projection = Projection.centred_on(
+        np.r_[rows["EqLon"], rows["SLon"]], np.r_[rows["EqLat"], rows["SLat"]]
     )
-    starts = project(rows["EqLon"], rows["EqLat"], origin=origin)
-    ends = project(rows["SLon"], rows["SLat"], origin=origin)
+    starts = projection.points(rows["EqLon"], rows["EqLat"])
+    ends = projection.points(rows["SLon"], rows["SLat"])
     points = np.vstack([starts, ends])
     low, high = points.min(axis=0) - 1.0, points.max(axis=0) + 1.0
     bounds = list(zip(low, high, strict=True))

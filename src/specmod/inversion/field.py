@@ -15,7 +15,14 @@ cell :math:`c`, and :func:`path_integral` the term.
 object serves :func:`covariance_prior`, a soft constraint inside the
 inversion, and :func:`krige`, which turns cell values into a continuous field
 on any set of points. :func:`mean_field` averages the fields of several
-layouts on common points.
+layouts on common points. :func:`field_table` returns a field with its
+longitudes, latitudes and the projection's CRS.
+
+Positions are east, north and depth in km from a
+:class:`~specmod.inversion.geo.Projection`. A straight path in the projection
+stands for the geodesic between source and station; in the default
+azimuthal equidistant projection the two differ in length by well under a
+km over a few hundred km.
 """
 
 from __future__ import annotations
@@ -23,7 +30,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 import jax
 import jax.numpy as jnp
@@ -32,35 +39,17 @@ from numpy.typing import ArrayLike, NDArray
 
 from .cells import CellLayout
 from .core import ConstraintFunction, Data, Params, TermFunction
+from .geo import Projection
 
 __all__ = [
     "Covariance",
     "covariance_prior",
+    "field_table",
     "krige",
     "mean_field",
     "path_integral",
     "path_lengths",
-    "project",
 ]
-
-#: Kilometres per degree of latitude on a sphere of radius 6,371 km.
-KM_PER_DEGREE = 2.0 * math.pi * 6371.0 / 360.0
-
-
-def project(
-    lon: ArrayLike, lat: ArrayLike, *, origin: tuple[float, float] | None = None
-) -> NDArray[np.float64]:
-    """Longitude and latitude to east and north in km from ``origin``.
-
-    Equirectangular about the origin (by default the mean of the points), which
-    keeps distances to a fraction of a percent over a few hundred km.
-    """
-    x = np.asarray(lon, dtype=np.float64)
-    y = np.asarray(lat, dtype=np.float64)
-    lon0, lat0 = (float(x.mean()), float(y.mean())) if origin is None else origin
-    east = (x - lon0) * KM_PER_DEGREE * math.cos(math.radians(lat0))
-    north = (y - lat0) * KM_PER_DEGREE
-    return np.stack([east, north], axis=-1)
 
 
 def path_lengths(
@@ -74,7 +63,8 @@ def path_lengths(
     """Length of each straight path in each cell, one row per path.
 
     ``starts`` and ``ends`` are one row of coordinates per path, in the units
-    of ``layout`` (km after :func:`project`). Each path is cut into pieces no
+    of ``layout``: east, north (and depth) in km from a
+    :class:`~specmod.inversion.geo.Projection`. Each path is cut into pieces no
     longer than ``step``, and each piece is counted in the cell of its
     midpoint; a piece outside the layout is not counted. ``n_cells`` is the
     number of cells, the width of the result. Rows sum to the path length
@@ -264,3 +254,29 @@ def mean_field(
     if count == 0:
         raise ValueError("no fields to average")
     return total / count
+
+
+def field_table(
+    projection: Projection,
+    points: ArrayLike,
+    values: ArrayLike,
+    *,
+    variance: ArrayLike | None = None,
+) -> Any:
+    """A field as a DataFrame: ``lon``, ``lat``, ``east_km``, ``north_km``
+    (and ``depth_km`` for 3D points), ``value`` and, if given, ``variance``.
+    ``attrs["crs"]`` holds the projection's WKT."""
+    import pandas as pd  # noqa: PLC0415
+
+    p = np.atleast_2d(np.asarray(points, dtype=np.float64))
+    lon, lat = projection.inverse(p[:, 0], p[:, 1])
+    table = pd.DataFrame(
+        {"lon": lon, "lat": lat, "east_km": p[:, 0], "north_km": p[:, 1]}
+    )
+    if p.shape[1] > 2:
+        table["depth_km"] = p[:, 2]
+    table["value"] = np.asarray(values, dtype=np.float64)
+    if variance is not None:
+        table["variance"] = np.asarray(variance, dtype=np.float64)
+    table.attrs["crs"] = projection.to_wkt()
+    return table

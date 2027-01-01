@@ -394,7 +394,7 @@ events' rows, and `events` with each event's `cell`, `rank` and `kept`.
 | `cells` | Cells |
 |---|---|
 | `RegularGrid(edges)` | between consecutive edges on each axis, `(low, high]`; `RegularGrid.from_bounds(bounds, edges)` and `RegularGrid.spanning(points, cells)` build one |
-| `VoronoiCells(seeds)` | the nearest seed; `VoronoiCells.even(bounds, n, seed=)` places `n` seeds for cells of about equal size (Lloyd's algorithm), `VoronoiCells.random(bounds, n, seed=)` uniformly at random |
+| `VoronoiCells(seeds, projection=)` | the nearest seed, by Euclidean distance in km; `VoronoiCells.even_over(lon, lat, n, depth_km=, seed=)` places `n` seeds for cells of about equal size (Lloyd's algorithm) over longitudes and latitudes, in a projection it keeps; `VoronoiCells.even(bounds, n)` and `VoronoiCells.random(bounds, n)` take bounds already in km |
 | any object with `assign(points)` | the labels it returns, `-1` for outside |
 | a function of the points | the labels it returns |
 | a column name | the labels already in that column |
@@ -402,23 +402,55 @@ events' rows, and `events` with each event's `cell`, `rank` and `kept`.
 Each event's coordinates are its first row's `coordinates` columns, by
 default the fit table's `olon`, `olat` and `dep`. Events in `keep` stay
 whatever their cell; events outside the layout are dropped unless
-`outside="keep"`. Voronoi distances are Euclidean in the coordinates as
-given, so put the axes in comparable units first.
+`outside="keep"`.
+
+A `RegularGrid` takes the coordinates as they are, so a grid in degrees of
+longitude and latitude and km of depth works directly. Voronoi cells
+measure distance, so they work in km: cells from `even_over` carry their
+[projection](#projections) and `limit_per_cell` projects longitude and
+latitude before assigning. Voronoi cells without one refuse coordinates named
+as longitude and latitude, and warn when values look like degrees.
 
 ```python
 from specmod.inversion import RegularGrid, VoronoiCells, limit_per_cell
 
 located = table.assign(
-    olon=table["event"].map({e: rng.uniform(0, 1) for e in events}),
-    olat=table["event"].map({e: rng.uniform(0, 1) for e in events}),
+    olon=table["event"].map({e: rng.uniform(-112.6, -111.6) for e in events}),
+    olat=table["event"].map({e: rng.uniform(40.3, 41.2) for e in events}),
+    dep=table["event"].map({e: rng.uniform(1.0, 15.0) for e in events}),
 )
-grid = RegularGrid.from_bounds([(0.0, 1.0), (0.0, 1.0)], [4, 4])
-selection = limit_per_cell(located, grid, 2, coordinates=("olon", "olat"), keep=["e00"])
+grid = RegularGrid.from_bounds([(-112.6, -111.6), (40.3, 41.2), (0.0, 20.0)], [5, 5, 3])
+selection = limit_per_cell(located, grid, 2, keep=["e00"], outside="keep")
 print(selection.events["kept"].sum(), "of", len(selection.events), "events kept")
 
-voronoi = VoronoiCells.even([(0.0, 1.0), (0.0, 1.0)], 9, seed=0)
-thinned = limit_per_cell(located, voronoi, 2, coordinates=("olon", "olat"))
+first = located.groupby("event").first()
+voronoi = VoronoiCells.even_over(first["olon"], first["olat"], 9, depth_km=first["dep"], seed=0)
+thinned = limit_per_cell(located, voronoi, 2)
 print(thinned.events.groupby("cell")["kept"].sum().max())
+```
+
+### Projections
+
+`Projection` converts longitude and latitude on WGS84 to east and north in km,
+and back, with pyproj. `Projection.centred_on(lon, lat)` is the default: an
+azimuthal equidistant projection centred on the points, whose distances
+stay within a fraction of a km of the geodesic over a few hundred km.
+`Projection(crs)` takes any projected CRS pyproj accepts, such as
+`"EPSG:32612"` (UTM 12N); a geographic CRS is refused. `points(lon, lat,
+depth_km)` stacks east, north and depth for layouts; `inverse(east, north)`
+converts results back; `to_wkt()` gives the CRS to store with them.
+Source-to-station distances and azimuths stay geodesic
+(`geodesic_distance_km`, and `preprocess.with_distance`), since a
+projection's grid north is not true north away from its centre.
+
+```python
+from specmod.inversion import Projection, geodesic_distance_km
+
+magna = Projection.centred_on(first["olon"], first["olat"])
+east, north = magna.forward([-112.08, -111.0], [40.75, 41.5])
+projected = float(np.hypot(east[1] - east[0], north[1] - north[0]))
+print(f"{projected:.3f} km projected, {geodesic_distance_km(-112.08, 40.75, -111.0, 41.5):.3f} km geodesic")
+print(magna.inverse(east, north))
 ```
 
 ### Choosing the smoothing
@@ -510,13 +542,14 @@ length of path $r$ in that cell.
 
 | Function | Gives |
 |---|---|
-| `project(lon, lat, origin=)` | east and north in km, for layouts in km |
+| `Projection.points(lon, lat, depth_km)` | east, north and depth in km, for layouts and paths ([Projections](#projections)) |
 | `path_lengths(layout, starts, ends, n_cells, step=)` | $L_{rc}$, one row per path, for any layout in 2D or 3D (pieces no longer than `step`, each counted in the cell of its midpoint) |
 | `path_integral(block, lengths)` | the term $L q$ |
 | `Covariance(length, sill, kind)` | the field's covariance by separation: `"exponential"`, `"gaussian"` or `"matern32"` |
 | `covariance_prior(block, centres, covariance)` | soft-constraint rows giving $q^\mathsf{T} C^{-1} q$: the covariance as a prior inside the inversion |
 | `krige(points, values, targets, covariance, variances=, mean=)` | the field and its variance at any `targets`, from cell values: ordinary kriging, or simple kriging about `mean` |
 | `mean_field(fields, targets, covariance=, layouts=)` | the average over several layouts' solutions, each kriged to `targets` (or taken cell by cell with `layouts`) |
+| `field_table(projection, points, values, variance=)` | the field with `lon`, `lat`, `east_km`, `north_km` and the CRS in `attrs["crs"]` |
 
 One `Covariance` serves both the prior and the kriging. Cells come from
 [the layouts above](#events-per-cell): a `RegularGrid`, or `VoronoiCells`
@@ -587,6 +620,11 @@ for name, estimate in [
     ("covariance prior", with_prior.parameters["q"]),
 ]:
     print(f"{name}: {relative_error(estimate):.2f}")
+
+# The grid in km, as if centred on the Magna events' projection, back to lon/lat.
+from specmod.inversion.field import field_table
+
+print(field_table(magna, centres - size / 2, with_prior.parameters["q"]).head(3))
 ```
 
 The errors are root mean square differences from the field, divided by its
