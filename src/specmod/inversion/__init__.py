@@ -44,6 +44,7 @@ from .core import (
     soft,
 )
 from .explore import Coverage, coverage, distance_nodes, plot_coverage, with_nodes
+from .geo import Projection, geodesic_distance_km
 from .plateau import (
     SMOOTHING_FACTORS,
     LCurve,
@@ -85,6 +86,7 @@ __all__ = [
     "Metropolis",
     "PlateauInversion",
     "Problem",
+    "Projection",
     "RegularGrid",
     "Solution",
     "Term",
@@ -94,6 +96,7 @@ __all__ = [
     "bootstrap_plateau",
     "coverage",
     "distance_nodes",
+    "geodesic_distance_km",
     "hard",
     "invert_plateau",
     "limit_per_cell",

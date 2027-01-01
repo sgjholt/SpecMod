@@ -11,12 +11,15 @@ observations, so a swarm does not outweigh the rest of a data set.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable, Hashable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+
+from .geo import Projection
 
 __all__ = [
     "CellLayout",
@@ -114,11 +117,15 @@ class VoronoiCells:
     """Each point in the cell of its nearest seed.
 
     ``seeds`` is one row of coordinates per cell; a cell's label is its row.
-    Distances are Euclidean in the coordinates as given, so put the axes in
-    comparable units first.
+    Distances are Euclidean, so the coordinates must share a unit: east and
+    north in km from a :class:`~specmod.inversion.geo.Projection`, and depth
+    in km. ``projection`` records the one the seeds are in;
+    :func:`limit_per_cell` then projects longitude and latitude before
+    assigning. :meth:`even_over` builds both from longitudes and latitudes.
     """
 
     seeds: NDArray[np.float64] = field(repr=False)
+    projection: Projection | None = None
 
     def __post_init__(self) -> None:
         seeds = _points(self.seeds)
@@ -164,6 +171,40 @@ class VoronoiCells:
                 if members.size:
                     seeds[k] = members.mean(axis=0)
         return cls(seeds)
+
+    @classmethod
+    def even_over(
+        cls,
+        lon: ArrayLike,
+        lat: ArrayLike,
+        n: int,
+        *,
+        depth_km: ArrayLike | None = None,
+        projection: Projection | None = None,
+        seed: int | None = None,
+        margin_km: float = 1.0,
+    ) -> VoronoiCells:
+        """``n`` even cells over points given as longitude and latitude (and
+        depth in km), in ``projection`` (by default azimuthal equidistant,
+        centred on the points), covering their extent plus ``margin_km``."""
+        chosen = (
+            projection if projection is not None else Projection.centred_on(lon, lat)
+        )
+        points = chosen.points(lon, lat, depth_km)
+        low, high = points.min(axis=0) - margin_km, points.max(axis=0) + margin_km
+        layout = cls.even(list(zip(low, high, strict=True)), n, seed=seed)
+        return cls(layout.seeds, projection=chosen)
+
+    @property
+    def centres(self) -> NDArray[np.float64]:
+        """The seeds, in label order, in the layout's coordinates."""
+        return self.seeds
+
+    def centres_lonlat(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """The seeds as longitude and latitude; needs ``projection``."""
+        if self.projection is None:
+            raise ValueError("these cells have no projection to convert back with")
+        return self.projection.inverse(self.seeds[:, 0], self.seeds[:, 1])
 
     def assign(self, points: ArrayLike) -> NDArray[np.int64]:
         return _nearest(self.seeds, _points(points))
@@ -212,6 +253,12 @@ def limit_per_cell(
     rows. Ties go to the event whose label sorts first. Events in ``keep``
     stay whatever their cell. Events outside the layout (label ``-1``) are
     dropped, or kept with ``outside="keep"``.
+
+    A :class:`RegularGrid` takes the coordinates as they are, degrees
+    included. :class:`VoronoiCells` measure Euclidean distance: with a
+    ``projection`` the first two coordinates are read as longitude and
+    latitude and projected to km; without one, coordinates named as longitude
+    and latitude raise, and values that look like degrees warn.
     """
     import pandas as pd  # noqa: PLC0415
 
@@ -229,6 +276,7 @@ def limit_per_cell(
                 f"with coordinates="
             )
         points = grouped[list(coordinates)].first().to_numpy(dtype=np.float64)
+        points = _in_layout_units(cells, points, coordinates)
         assign = cells.assign if isinstance(cells, CellLayout) else cells
         events["cell"] = np.asarray(assign(points), dtype=np.int64)
     events["rank"] = (
@@ -255,3 +303,36 @@ def limit_per_cell(
         table=table[table[event_column].isin(chosen)].reset_index(drop=True),
         events=events,
     )
+
+
+def _in_layout_units(
+    cells: Any, points: NDArray[np.float64], coordinates: Sequence[str]
+) -> NDArray[np.float64]:
+    """Project longitude and latitude for Voronoi cells that carry a
+    projection; refuse or warn when they would measure degrees."""
+    if not isinstance(cells, VoronoiCells):
+        return points
+    if cells.projection is not None:
+        projected = cells.projection.points(points[:, 0], points[:, 1])
+        return np.column_stack([projected, points[:, 2:]])
+    names = [c.lower() for c in coordinates[:2]]
+    if any("lon" in n for n in names) or any("lat" in n for n in names):
+        raise ValueError(
+            f"Voronoi cells measure Euclidean distance, and {list(coordinates[:2])} "
+            f"look like longitude and latitude. Build the cells with "
+            f"VoronoiCells.even_over(lon, lat, n), which projects to km, or give "
+            f"coordinates already in km"
+        )
+    if (
+        points.shape[1] >= 2
+        and np.all(np.abs(points[:, 0]) <= 180)
+        and np.all(np.abs(points[:, 1]) <= 90)
+        and np.ptp(points[:, 0]) < 20
+        and np.ptp(points[:, 1]) < 20
+    ):
+        warnings.warn(
+            "the coordinates given to Voronoi cells span less than 20 units and "
+            "fit longitude and latitude; if they are degrees, project them to km",
+            stacklevel=3,
+        )
+    return points

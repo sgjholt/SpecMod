@@ -26,6 +26,7 @@ imports it.
 | Standard errors per misfit | least squares: the constrained normal matrix; Huber: Huber's asymptotic covariance; Metropolis: the samples; anything else: `nan` |
 | Least-squares uncertainty | $Z (Z^\mathsf{T} A^\mathsf{T} A Z)^{-1} Z^\mathsf{T}$, $Z$ spanning the hard constraints' null space, scaled by $\chi^2/\nu$ unless asked not to |
 | Identifiability | SVD of the stacked data, soft and hard rows at the starting values. Reports the number of free directions, the labels they move, and named uniform shifts between whole blocks. `solve()` raises on any free direction |
+| Coordinates | `Projection`, with pyproj: azimuthal equidistant on WGS84 centred on the data by default, or any projected CRS; east, north and depth in km for Voronoi cells, kriging and paths; `inverse` and `to_wkt` for results. Source-station distance and azimuth stay geodesic. Largest error against WGS84 geodesics for random pairs within 400 km of Magna: under 0.3 km centred equidistant, over 10 km for flat km-per-degree scaling (`tests/test_inversion_geo.py`) |
 | Precision | float64 inside every call, through JAX's `enable_x64` context; the caller's setting is restored |
 
 The dense Jacobian is one column per parameter. Solve times in the
