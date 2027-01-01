@@ -606,7 +606,8 @@ on 18 nodes of median spacing 0.114 in $\log_{10} R$ and about 10,700
 observations, is about 11 on Yellowstone's 39 nodes of median spacing 0.026
 and 7,728 observations; neither set of nodes is evenly spaced, so the
 conversion is rough. With `"integral"` one value carries: on the two
-synthetic cases the automatic pick was 0.0125 (local) and 0.011 (regional);
+synthetic cases, with reported errors and a 0.1 floor, the automatic pick was
+0.0125 (local) and 0.011 (regional), and with equal weights 0.018 and 0.011;
 doubling every row left $g$ unchanged to $10^{-11}$; and doubling the nodes
 moved $g$ at the old nodes by at most 0.002, against 0.009 to 0.044 for the
 `"rows"` forms at a fixed factor.
