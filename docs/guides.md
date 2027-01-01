@@ -40,6 +40,11 @@ The conventions are stated in the sections that apply them:
   `specmod.magnitude`: constants, spreading, one value per station, outlier
   rejection, minimum stations and station corrections.
 
+[Inverting for spreading and site terms](inversion.md)
+: A model written as functions, solved under hard and soft constraints, with
+  a check for what the data leave undetermined; and $\log_{10} G(R)$ and
+  station corrections from the plateaus of many events.
+
 [Publishing a dataset](releasing-data.md)
 : Taking an event from an FDSN archive to a hash-pinned entry in the registry,
   so a result can be reproduced from the same bytes.
@@ -52,5 +57,6 @@ processing
 choosing-a-transform
 pick-formats
 magnitudes
+inversion
 releasing-data
 ```

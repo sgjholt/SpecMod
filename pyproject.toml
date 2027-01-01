@@ -57,9 +57,12 @@ io = [
 multitaper = ["multitaper>=1.2"]
 wavelet = ["PyWavelets>=1.5"]
 mcmc = ["emcee>=3.1"]
+# `specmod.inversion`. 0.4.34 is the first release with Python 3.13 wheels.
+inversion = ["jax>=0.4.34"]
 dev = [
     "h5py>=3.11",        # the io suite is not optional to *test*
     "pyarrow>=16.0",
+    "jax>=0.4.34",       # and so is the inversion suite
     "pytest>=8.0",
     "pytest-cov>=5.0",
     "hypothesis>=6.100",

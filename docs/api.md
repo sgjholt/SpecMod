@@ -102,6 +102,16 @@ dataclass *instance* documented as module data — `inspect.signature` handles i
 fine, autodoc's own formatter raises. Excluding one constant is cheaper than
 working around that.
 
+## Inversion
+
+Needs the `inversion` extra. [Inverting for spreading and site terms](inversion.md)
+shows them in use.
+
+```{eval-rst}
+.. automodule:: specmod.inversion
+.. automodule:: specmod.inversion.terms
+```
+
 ## Output
 
 ```{eval-rst}

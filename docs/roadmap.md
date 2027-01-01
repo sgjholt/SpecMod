@@ -242,6 +242,20 @@ each is validated, and what is still to build.
 notes/magna-reproduction
 ```
 
+### Spectral inversion
+
+`specmod.inversion`, in the `inversion` extra: least squares over terms
+written as functions, with hard and soft constraints, and the plateau
+inversion for spreading and site terms. Then a generalised inversion at
+discrete frequencies, and 2D and 3D path terms.
+[The design](notes/inversion.md) lists what is built and what is open.
+
+```{toctree}
+:hidden:
+
+notes/inversion
+```
+
 ## After 1.0
 
 Designed, and each waiting on an input, mostly a real file from a real tool:
