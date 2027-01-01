@@ -35,6 +35,9 @@ REFERENCE = (
     Path(__file__).resolve().parents[1] / "studies" / "ypml_recalibration" / "reference"
 )
 HASHES = {
+    "stations.csv": (
+        "04ab44b4e018f13b739923479b1cae332da27fd8faa242c0d5107a56d694be52"
+    ),
     "events.csv": ("2e588b9c3a025065d6cc3c05c17ecb764da4a8b5fe6be7e6c789bd52bab7a21c"),
     "amplitudes.csv": (
         "3532b23e5fcd8d576e579a19f177a3fafa546d90d62b551ce10e5bd9972df30c"

@@ -771,6 +771,148 @@ compare = spread.table("spreading").assign(analytic=result.spreading["stderr"])
 print(compare[["label", "stderr", "analytic"]].round(3).head())
 ```
 
+## Fields along ray paths
+
+`specmod.inversion.field` solves for a field, such as attenuation, that each
+observation sees integrated along its straight source-to-station path:
+$\sum_c L_{rc}\,q_c$, with $q_c$ the field in cell $c$ and $L_{rc}$ the
+length of path $r$ in that cell.
+
+| Function | Gives |
+|---|---|
+| `Projection.points(lon, lat, depth_km)` | east, north and depth in km, for layouts and paths ([Projections](#projections)) |
+| `path_lengths(layout, starts, ends, n_cells, step=)` | $L_{rc}$, one row per path, for any layout in 2D or 3D (pieces no longer than `step`, each counted in the cell of its midpoint) |
+| `geodesic_paths(projection, lon1, lat1, lon2, lat2, start_depth_km=, end_depth_km=, step_km=, through=)` | paths sampled on the WGS84 ellipsoid and projected; `.lengths(layout, n_cells)` gives $L_{rc}$ from true lengths ([Long paths](#long-paths)) |
+| `path_integral(block, lengths)` | the term $L q$ |
+| `Covariance(length, sill, kind)` | the field's covariance by separation: `"exponential"`, `"gaussian"` or `"matern32"` |
+| `covariance_prior(block, centres, covariance)` | soft-constraint rows giving $q^\mathsf{T} C^{-1} q$: the covariance as a prior inside the inversion |
+| `krige(points, values, targets, covariance, variances=, mean=)` | the field and its variance at any `targets`, from cell values: ordinary kriging, or simple kriging about `mean` |
+| `mean_field(fields, targets, covariance=, layouts=)` | the average over several layouts' solutions, each kriged to `targets` (or taken cell by cell with `layouts`) |
+| `field_table(projection, points, values, variance=)` | the field with `lon`, `lat`, `east_km`, `north_km` and the CRS in `attrs["crs"]` |
+
+One `Covariance` serves both the prior and the kriging. Cells come from
+[the layouts above](#events-per-cell): a `RegularGrid`, or `VoronoiCells`
+whose `centres` are the points kriging starts from.
+
+This block builds a smooth random field on a 3 km grid, integrates it along
+600 random paths, and recovers it three ways: on one layout of 25 even
+Voronoi cells, kriged; as the mean of eight such layouts; and on the grid
+itself with the covariance as a prior. `solve(algorithm="cg")` never forms the
+matrix: conjugate gradients with products from `jax.linearize` and
+`jax.vjp`, for soft constraints only, without standard errors.
+
+```python
+from specmod.inversion.field import (
+    Covariance,
+    covariance_prior,
+    krige,
+    mean_field,
+    path_integral,
+    path_lengths,
+)
+
+size = 60.0
+fine = RegularGrid.from_bounds([(0, size), (0, size)], [21, 21])
+centres = fine.centres
+covariance = Covariance(length=20.0, kind="matern32")
+field_rng = np.random.default_rng(7)
+c = covariance.matrix(centres) + 1e-8 * np.eye(len(centres))
+true_field = np.linalg.cholesky(c) @ field_rng.standard_normal(len(centres))
+starts = field_rng.uniform(0, size, (600, 2))
+ends = field_rng.uniform(0, size, (600, 2))
+lengths = path_lengths(fine, starts, ends, len(centres), step=0.5)
+noise = 0.1 * (lengths @ true_field).std()
+paths = lengths @ true_field + field_rng.normal(0, noise, 600)
+
+
+def on_cells(seed):
+    cells = VoronoiCells.even([(0, size), (0, size)], 25, seed=seed)
+    matrix = path_lengths(cells, starts, ends, 25, step=0.5)
+    values = Problem(
+        parameters={"q": list(range(25))},
+        terms=[Term("path", path_integral("q", matrix))],
+        data={"y": paths},
+        observed=paths,
+        sigma=noise,
+        constraints=[soft("damping", lambda p: p["q"], 0.5)],
+    ).solve(scale_covariance=False)
+    return cells.centres, values.parameters["q"]
+
+
+def relative_error(estimate):
+    return np.sqrt(np.mean((estimate - true_field) ** 2)) / true_field.std()
+
+
+one_layout, _ = krige(*on_cells(0), centres, covariance)
+layouts = mean_field([on_cells(s) for s in range(8)], centres, covariance=covariance)
+with_prior = Problem(
+    parameters={"q": list(range(len(centres)))},
+    terms=[Term("path", path_integral("q", lengths))],
+    data={"y": paths},
+    observed=paths,
+    sigma=noise,
+    constraints=[soft("prior", covariance_prior("q", centres, covariance), 1.0)],
+).solve(algorithm="cg")
+for name, estimate in [
+    ("one layout, kriged", one_layout),
+    ("mean of 8 layouts", layouts),
+    ("covariance prior", with_prior.parameters["q"]),
+]:
+    print(f"{name}: {relative_error(estimate):.2f}")
+
+# The grid in km, placed in the regional stations' projection, back to lon/lat.
+from specmod.inversion.field import field_table
+
+print(field_table(centred, centres - size / 2, with_prior.parameters["q"]).head(3))
+```
+
+The errors are root mean square differences from the field, divided by its
+standard deviation. `studies/ypml_recalibration/field_synthetic.py` runs the
+same comparison on 2,500 Yellowstone event-to-station paths.
+
+### Long paths
+
+`path_lengths` draws each path as a straight line in the projection. In an
+azimuthal equidistant projection centred on the data, that line strays from
+the projected geodesic by up to 0.2 km for paths within 400 km of the
+centre, 3 km within 1,000 km and 24 km within 2,000 km, and its length is the
+projected one. `geodesic_paths` cuts each path on the WGS84 ellipsoid into
+pieces no longer than `step_km`, projects each piece's midpoint, and keeps
+its true length; `Paths.lengths(layout, n_cells)` counts them in cells.
+
+With depths, `through` sets the 3D path:
+
+| `through` | Path | Length |
+|---|---|---|
+| `"chord"` (default) | the straight line through the Earth between the two points, in Earth-centred coordinates; half-way along a surface-to-surface path it lies about $L^2/8R$ deep (20 km at 1,000 km) | the chord's |
+| `"surface"` | the geodesic, with depth linear in the distance along it; the choice for Lg and other waves guided in the crust, which follow the Earth's curvature rather than cut below it | geodesic and depth change combined; arcs at depth are taken at their surface length (0.3% long at 20 km) |
+
+```python
+from specmod.inversion.field import geodesic_paths
+
+source = regional.events.iloc[0]
+sites = regional.stations
+flat = geodesic_paths(
+    centred, source["longitude"], source["latitude"], sites["longitude"], sites["latitude"], step_km=5
+)
+deep = geodesic_paths(
+    centred,
+    source["longitude"],
+    source["latitude"],
+    sites["longitude"],
+    sites["latitude"],
+    start_depth_km=source["depth_km"],
+    end_depth_km=0.0,
+    step_km=5,
+)
+longest = int(np.argmax(flat.total_km()))
+print(f"{flat.total_km()[longest]:.1f} km along the geodesic, {deep.total_km()[longest]:.1f} km along the chord")
+print(f"deepest point {deep.midpoints[deep.path == longest, 2].max():.1f} km")
+grid = RegularGrid.spanning(flat.midpoints, [20, 20])
+in_cells = flat.lengths(grid, int(np.prod(grid.shape)))
+print(np.allclose(in_cells.sum(axis=1), flat.total_km()))
+```
+
 ## Worked example: Magna's published G(R) and station corrections
 
 Plateaus generated from the Magna paper's $G(R)$ (Table S3,

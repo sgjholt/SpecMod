@@ -191,3 +191,34 @@ class TestVoronoiInKilometres:
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             limit_per_cell(events, cells, 1, coordinates=("x", "y"))
+
+
+def test_yellowstone_paths_against_geodesics() -> None:
+    """The 7,728 Yellowstone event-to-station paths (the reference data's
+    events and stations): in the centred equidistant projection the largest
+    difference from the WGS84 geodesic is under 0.01 km; UTM zone 12N is
+    under 0.1 km; flat km-per-degree scaling is over 1 km."""
+    from pathlib import Path  # noqa: PLC0415
+
+    reference = (
+        Path(__file__).resolve().parents[1] / "studies/ypml_recalibration/reference"
+    )
+    rows = (
+        pd.read_csv(reference / "amplitudes.csv")
+        .merge(pd.read_csv(reference / "events.csv"), on="Evid")
+        .merge(pd.read_csv(reference / "stations.csv"), on=["Net", "Sta"])
+    )
+    truth = geodesic_distance_km(
+        rows["EqLon"], rows["EqLat"], rows["SLon"], rows["SLat"]
+    )
+    lon = np.r_[rows["EqLon"], rows["SLon"]]
+    lat = np.r_[rows["EqLat"], rows["SLat"]]
+
+    def error(forward) -> float:  # type: ignore[no-untyped-def]
+        x1, y1 = forward(rows["EqLon"].to_numpy(), rows["EqLat"].to_numpy())
+        x2, y2 = forward(rows["SLon"].to_numpy(), rows["SLat"].to_numpy())
+        return float(np.max(np.abs(np.hypot(x2 - x1, y2 - y1) - truth)))
+
+    assert error(Projection.centred_on(lon, lat).forward) < 0.01
+    assert error(Projection("EPSG:32612").forward) < 0.1
+    assert error(lambda lo, la: _flat_km(lo, la, lon.mean(), lat.mean())) > 1.0
