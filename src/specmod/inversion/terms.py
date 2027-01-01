@@ -18,6 +18,7 @@ from .core import ConstraintFunction, Data, Params, TermFunction
 
 __all__ = [
     "codes",
+    "dtd",
     "equal_to",
     "indexed",
     "interpolated",
@@ -126,5 +127,25 @@ def roughness(
         if order == 1:
             return slope
         return 2.0 * jnp.diff(slope) / (x[2:] - x[:-2])
+
+    return constraint
+
+
+def dtd(block: str) -> ConstraintFunction:
+    """``DᵀD`` applied to the block's values, ``D`` the first difference
+    between neighbouring values.
+
+    Second differences ``-v[i-1] + 2 v[i] - v[i+1]`` at interior values, and
+    first differences ``v[0] - v[1]`` and ``v[-1] - v[-2]`` at the two ends.
+    As a soft constraint with ``sigma = 1 / alpha`` it adds
+    ``alpha² |DᵀD v|²`` to the misfit, the smoothing of ``lininvbox``.
+    """
+
+    def constraint(params: Params) -> jax.Array:
+        values = params[block]
+        inner = -values[:-2] + 2.0 * values[1:-1] - values[2:]
+        first = values[:1] - values[1:2]
+        last = values[-1:] - values[-2:-1]
+        return jnp.concatenate([first, inner, last])
 
     return constraint

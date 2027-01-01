@@ -26,54 +26,64 @@ imports it.
 | Identifiability | SVD of the stacked data, soft and hard rows at the starting values. Reports the number of free directions, the labels they move, and named uniform shifts between whole blocks. `solve()` raises on any free direction |
 | Precision | float64 inside every call, through JAX's `enable_x64` context; the caller's setting is restored |
 
-The dense Jacobian is one column per parameter. At about Magna's size (9,965
-synthetic observations, 657 parameters) a solve took about 3.5 s in the
-development container, measured once.
+The dense Jacobian is one column per parameter. Solve times in the
+development container: about 3.5 s at Magna's size (9,965 synthetic
+observations, 657 parameters, measured once), and about 5.5 s for the
+Yellowstone problem (7,728 observations, 1,442 parameters; 276 s over 50
+solves). `smoothing="auto"` solves once per factor, 21 times by default.
 
 ## Plateau inversion
 
-$$\log_{10}\Omega_{ij} = \log_{10} M_{0,i} - \log_{10} K + g(R_{ij}) + S_j$$
+$$\log_{10}\Omega_{ij} = \log_{10} M_{0,i} - \log_{10} K_i + g(R_{ij}) + S_j$$
 
-- $g$ at nodes, linear in $\log_{10} R$ between them: the form
-  `spreading.Tabulated` reads back, so the result feeds `station_moments`
-  directly.
-- $K$ from `MediumConstants`, the constant `seismic_moment` uses.
-- Constraints as in the Magna notes: events of known Mw tied through
-  $\log_{10} M_0 = 1.5 M_w + 9.1$, and $\sum S_j = 0$. Either can be soft.
-- Smoothing: first and second differences of $g$, one weight for both
-  (default 1.35).
+| Choice | Built as | Settled by |
+|---|---|---|
+| Solve | one linear least-squares solve under Lagrange constraints; no reweighting or outlier rejection | James: plain least squares. `lininvbox` does the same: one `scipy.linalg.lstsq` on the normal equations with the constraint rows |
+| Nodes | `n_nodes` (18) evenly spaced in $\log_{10} R$ over the data's distances, or the user's | James |
+| $g$ between nodes | linear in $\log_{10} R$ (`Tabulated` reads it back the same way); `interpolation="distance"` makes it linear in $R$ | open question 2 |
+| Smoothing | rows $\alpha\,D^\mathsf{T}D\,g$, $D$ the first difference between neighbouring nodes: second differences inside, first differences at the ends. `smoothing_operator="differences"` adds first- and second-difference rows separately | between nodes: James. The $D^\mathsf{T}D$ form is `lininvbox`'s; open question 3 |
+| Smoothing weight | `"auto"`: the largest curvature of the log-log L-curve over 20 factors from 0.01 to 5, with the curve kept for plotting; a number overrides it | James: Magna's 1.35 was picked by eye |
+| $K$ | per event from a `LayeredMedium` at the source depth; `MediumConstants` otherwise, and for an event without a depth | James |
+| Constraints | events of known Mw tied through $\log_{10} M_0 = 1.5 M_w + 9.1$; $\sum S_j = 0$. Either exact or within a stated uncertainty | the Magna notes |
 
-Checked on synthetic plateaus generated from `DistanceCorrection.csv` and
-`StationCorrections.csv` with Gaussian noise: $g$, $S_j$ and the free
-moments come back within their standard errors, and the misfit equals the
-noise (`tests/test_inversion.py::TestPlateauRecovery`). The Ω database is
-missing (Magna open question 1), so the published tables cannot yet be
-rebuilt from the paper's own data.
+Checked two ways:
+
+- **Synthetic Magna tables.** Plateaus generated from `DistanceCorrection.csv`
+  and `StationCorrections.csv` with Gaussian noise of 0.2 invert back within
+  the standard errors: largest $|z|$ 1.96 over the 18 nodes, misfit 0.191
+  (the guide's worked example, and `tests/test_inversion.py`). The Ω database
+  is missing (Magna open question 1), so the published tables cannot yet be
+  rebuilt from the paper's own data.
+- **The Yellowstone ML model** (`sgjholt/YPMLRecalibration`, MIT). Its
+  7,728 amplitudes, with $\alpha = 21.886$, $\sum S_j = 0$ and four ML fixed
+  to moment-tensor Mw, give the published distance correction, 1,383 ML and
+  20 station corrections to within $5.2\times10^{-11}$, the rounding of the
+  stored values (`tests/test_inversion_ypml.py`). That model interpolates
+  linearly in $R$ and smooths with $D^\mathsf{T}D$.
+
+L-curve rules on the Yellowstone data, over its 50 factors from 0.1 to 500:
+largest curvature on log-log axes picks 104.6; `lininvbox`'s own
+`regularisation_optimiser` rule (smallest $|\Delta^2 \log_{10}$ roughness$|$)
+picks 7.7; the published model used 21.9, chosen by eye.
 
 ### Open questions
 
-Each changes the numbers, and the Magna notes do not settle it.
+Each changes the numbers.
 
-1. **What the smoothing differences are taken against.** Against node index
-   (the default) a weight of 1.35 keeps the published rise between 107 and
-   139 km: synthetic data built from Table S3 come back with every node
-   within 1.6 standard errors. Against $\log_{10} R$ the same weight
-   flattens it: nodes at 63–181 km and 400 km come back 5.8–14.8 standard errors
-   off. Was the smoothing over node index?
-2. **"Iterative least squares."** Iterated how: reweighting, outlier
-   rejection, or Gauss-Newton on a nonlinear term? The built solver iterates
-   only for nonlinear terms.
-3. **The data selection.** "Stations with Ω from at least five events;
-   events with at least three stations spanning a fifth of 4.5–400 km, one
-   of them UU.ASU4, UU.ASU5 or UU.NOQ." Is the span a fifth of the distance
-   range in km or in $\log_{10}$ km, and were the rules applied once or
-   until the counts stopped changing? Not built.
-4. **The L-curve pick.** 1.35 is one of the 20 factors in
-   `SMOOTHINGPARS.out`. Was it chosen by eye or by maximum curvature?
-   `scan_smoothing` gives the curve; no automatic choice is built.
-5. **$K$ per event.** With a source-depth medium (#67) $K$ differs between
-   events. The inversion takes one `MediumConstants`; a per-event $K$ is a
-   data column away. Which did the paper use?
+1. **The Magna data selection.** "Stations with Ω from at least five
+   events; events with at least three stations spanning a fifth of
+   4.5–400 km, one of them UU.ASU4, UU.ASU5 or UU.NOQ." Applied once or
+   repeated until the counts stopped changing, and is the span in km or in
+   $\log_{10}$ km? Not built; `coverage` gives the counts the rules need.
+2. **Interpolation in Magna's inversion.** `lininvbox` interpolates linearly
+   in $R$. If the Magna inversion used it, `interpolation="distance"`
+   reproduces it.
+3. **Whether Magna's 1.35 is a $D^\mathsf{T}D$ weight.** It carries over only
+   if the Magna inversion smoothed as `lininvbox` does; that it used
+   `lininvbox` is an assumption.
+
+Not built until decided: limiting the events per cell for swarms (the
+Yellowstone data kept 10 per cell), on a regular grid or on Voronoi cells.
 
 ## Generalised inversion (planned)
 

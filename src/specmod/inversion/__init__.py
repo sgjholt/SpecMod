@@ -7,6 +7,8 @@ installs JAX.
   linear or nonlinear least-squares model from functions.
 - :mod:`specmod.inversion.terms`: ready-made terms and constraints.
 - :func:`invert_plateau`: spreading and site terms from long-period plateaus.
+- :func:`coverage`, :func:`plot_coverage`, :func:`distance_nodes`: what the
+  observations reach, before inverting.
 """
 
 from __future__ import annotations
@@ -28,19 +30,35 @@ from .core import (
     hard,
     soft,
 )
-from .plateau import PlateauInversion, invert_plateau, plateau_problem, scan_smoothing
+from .explore import Coverage, coverage, distance_nodes, plot_coverage
+from .plateau import (
+    SMOOTHING_FACTORS,
+    LCurve,
+    PlateauInversion,
+    invert_plateau,
+    pick_smoothing,
+    plateau_problem,
+    scan_smoothing,
+)
 
 __all__ = [
+    "SMOOTHING_FACTORS",
     "Constraint",
+    "Coverage",
     "Identifiability",
+    "LCurve",
     "PlateauInversion",
     "Problem",
     "Solution",
     "Term",
     "UnderdeterminedError",
+    "coverage",
+    "distance_nodes",
     "hard",
     "invert_plateau",
+    "pick_smoothing",
     "plateau_problem",
+    "plot_coverage",
     "scan_smoothing",
     "soft",
 ]

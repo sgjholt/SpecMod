@@ -15,22 +15,31 @@ from specmod.inversion import (  # noqa: E402
     Problem,
     Term,
     UnderdeterminedError,
+    coverage,
+    distance_nodes,
     hard,
     invert_plateau,
+    pick_smoothing,
     plateau_problem,
-    scan_smoothing,
+    plot_coverage,
     soft,
 )
 from specmod.inversion.plateau import _log10_k  # noqa: E402
 from specmod.inversion.terms import (  # noqa: E402
     codes,
+    dtd,
     equal_to,
     indexed,
     interpolated,
     roughness,
     sum_to_zero,
 )
-from specmod.magnitude import event_magnitude, station_moments  # noqa: E402
+from specmod.magnitude import (  # noqa: E402
+    LayeredMedium,
+    event_magnitude,
+    source_constants,
+    station_moments,
+)
 
 REFERENCE = Path(__file__).resolve().parents[1] / "studies" / "magna_2020" / "reference"
 
@@ -254,6 +263,15 @@ class TestHelpers:
         spaced = roughness("g", 1, [0.0, 2.0, 3.0])(params)
         assert spaced.tolist() == pytest.approx([0.5, 3.0])
 
+    def test_dtd_is_the_lininvbox_operator(self) -> None:
+        values = jnp.array([0.0, 1.0, 4.0, 9.0])
+        n = values.size
+        d = np.zeros((n, n))
+        d[np.arange(n - 1), np.arange(n - 1)] = -1.0
+        d[np.arange(n - 1), np.arange(1, n)] = 1.0
+        expected = (d.T @ d) @ np.asarray(values)
+        assert dtd("g")({"g": values}).tolist() == pytest.approx(expected.tolist())
+
     def test_constraint_helpers(self) -> None:
         params = {"s": jnp.array([1.0, -1.0, 2.0])}
         assert sum_to_zero("s")(params).tolist() == pytest.approx([2.0])
@@ -305,7 +323,7 @@ def recovered():  # type: ignore[no-untyped-def]
     table, mw, g, s = _synthetic()
     known = {f"ev{i:03d}": float(mw[i]) for i in range(9)}
     nodes = _published()[0]
-    result = invert_plateau(table, nodes_km=nodes, known_mw=known)
+    result = invert_plateau(table, nodes_km=nodes, known_mw=known, smoothing=1.35)
     return table, mw, g, s, result
 
 
@@ -331,10 +349,13 @@ class TestPlateauRecovery:
             "stderr"
         ][9:]
         assert float(np.sqrt(np.mean(z**2))) == pytest.approx(1.0, abs=0.25)
+        assert set(result.events["medium"]) == {"constant"}
 
     def test_the_misfit_is_the_noise(self, recovered) -> None:  # type: ignore[no-untyped-def]
         *_, result = recovered
         assert result.solution.misfit == pytest.approx(0.2, rel=0.1)
+        assert result.smoothing == 1.35
+        assert result.l_curve is None
 
     def test_the_result_feeds_station_moments(self, recovered) -> None:  # type: ignore[no-untyped-def]
         table, mw, *_, result = recovered
@@ -360,9 +381,25 @@ class TestPlateauRecovery:
         table, mw, *_ = _synthetic(n_events=60, seed=4)
         known = {"ev000": float(mw[0]) + 0.3, "ev001": float(mw[1])}
         result = invert_plateau(
-            table, nodes_km=_published()[0], known_mw=known, known_mw_sigma=0.5
+            table,
+            nodes_km=_published()[0],
+            known_mw=known,
+            known_mw_sigma=0.5,
+            smoothing=1.35,
         )
         assert result.events["mw"][0] != pytest.approx(mw[0] + 0.3, abs=1e-6)
+
+    def test_separate_difference_rows_recover_it_too(self) -> None:
+        table, mw, g, _ = _synthetic(n_events=150, seed=7)
+        result = invert_plateau(
+            table,
+            nodes_km=_published()[0],
+            known_mw={f"ev{i:03d}": float(mw[i]) for i in range(5)},
+            smoothing=1.35,
+            smoothing_operator="differences",
+        )
+        z = (result.spreading["log10_g"] - g) / result.spreading["stderr"]
+        assert np.max(np.abs(z)) < 4.0
 
 
 class TestPlateauOptions:
@@ -377,6 +414,19 @@ class TestPlateauOptions:
         )
         assert problem.labels["site"] == expected
 
+    def test_default_nodes_span_the_data_evenly_in_log_distance(self) -> None:
+        table, mw, *_ = _synthetic(n_events=40, seed=2)
+        problem, _ = plateau_problem(
+            table, known_mw={"ev000": float(mw[0])}, n_nodes=12
+        )
+        nodes = np.asarray(problem.labels["spreading"])
+        assert nodes.size == 12
+        assert nodes[0] == pytest.approx(table["rhyp"].min())
+        assert nodes[-1] == pytest.approx(table["rhyp"].max())
+        assert np.diff(np.log10(nodes)) == pytest.approx(
+            np.full(11, np.log10(nodes[1] / nodes[0]))
+        )
+
     def test_distances_beyond_the_nodes_are_refused(self) -> None:
         table, *_ = _synthetic(n_events=20, seed=5)
         with pytest.raises(ValueError, match="outside the nodes"):
@@ -387,13 +437,171 @@ class TestPlateauOptions:
         with pytest.raises(KeyError, match="nope"):
             plateau_problem(table, nodes_km=_published()[0], known_mw={"nope": 3.0})
 
-    def test_the_l_curve_trades_misfit_for_roughness(self) -> None:
-        table, mw, *_ = _synthetic(n_events=80, seed=6)
-        curve = scan_smoothing(
+    def test_interpolation_in_distance_reads_back_the_same_way(self) -> None:
+        table, mw, *_ = _synthetic(n_events=60, seed=8)
+        result = invert_plateau(
             table,
-            [0.01, 1.0, 100.0],
+            nodes_km=_published()[0],
+            known_mw={"ev000": float(mw[0])},
+            smoothing=1.35,
+            interpolation="distance",
+        )
+        model = result.spreading_model()
+        assert model.interpolation == "distance"
+        r = np.array([30.0, 33.0])
+        expected = np.interp(
+            r, result.spreading["distance_km"], result.spreading["log10_g"]
+        )
+        assert np.log10(model(r)) == pytest.approx(expected)
+
+
+class TestSourceMedium:
+    """K per event from a layered medium at each event's source depth."""
+
+    def test_each_event_takes_its_own_constants(self) -> None:
+        medium = LayeredMedium(
+            tops_km=(0.0, 5.0), velocity=(3000.0, 3600.0), density=(2500.0, 2800.0)
+        )
+        table, mw, _g, _s = _synthetic(n_events=80, seed=9)
+        depth = np.where(np.arange(80) % 2 == 0, 2.0, 9.0)
+        table["depth_km"] = depth[table["i"]]
+        table.loc[table["i"] == 79, "depth_km"] = np.nan
+        k = np.array(
+            [
+                _log10_k(source_constants(medium, d, fallback=None)[0])
+                if np.isfinite(d)
+                else _log10_k(None)
+                for d in depth[table["i"]]
+            ]
+        )
+        table["llpsp"] = table["llpsp"] + _log10_k(None) - k
+        result = invert_plateau(
+            table,
+            nodes_km=_published()[0],
+            known_mw={"ev000": float(mw[0]), "ev001": float(mw[1])},
+            medium=medium,
+            smoothing=1.35,
+        )
+        assert result.events["medium"][0] == "layered at 2 km"
+        assert result.events["medium"][1] == "layered at 9 km"
+        assert result.events["medium"][79] == "constant (no source depth)"
+        # Deep events have 0.29 larger log10 K than shallow ones, 0.19 in Mw.
+        # Taken per event, the two groups come back without that offset.
+        error = (result.events["mw"] - mw).to_numpy()[2:79]
+        deep = (depth == 9.0)[2:79]
+        assert abs(error[deep].mean() - error[~deep].mean()) < 0.05
+
+    def test_a_medium_needs_depths(self) -> None:
+        medium = LayeredMedium(tops_km=(0.0,), velocity=(3500.0,), density=(2700.0,))
+        table, mw, *_ = _synthetic(n_events=20, seed=3)
+        with pytest.raises(ValueError, match="depth_km"):
+            plateau_problem(
+                table,
+                nodes_km=_published()[0],
+                known_mw={"ev000": float(mw[0])},
+                medium=medium,
+            )
+
+
+@pytest.fixture(scope="module")
+def automatic():  # type: ignore[no-untyped-def]
+    table, mw, *_ = _synthetic(n_events=80, seed=6)
+    options = {"nodes_km": _published()[0], "known_mw": {"ev000": float(mw[0])}}
+    return table, options, invert_plateau(table, **options)
+
+
+class TestSmoothingChoice:
+    def test_the_l_curve_trades_misfit_for_roughness(self, automatic) -> None:  # type: ignore[no-untyped-def]
+        *_, result = automatic
+        curve = result.l_curve.table
+        assert curve["mse"].is_monotonic_increasing
+        assert curve["roughness"].is_monotonic_decreasing
+
+    def test_auto_uses_the_pick(self, automatic) -> None:  # type: ignore[no-untyped-def]
+        *_, result = automatic
+        assert result.smoothing == result.l_curve.pick
+        assert result.smoothing in set(result.l_curve.table["smoothing"])
+
+    def test_a_number_overrides_the_pick(self, automatic) -> None:  # type: ignore[no-untyped-def]
+        table, options, _ = automatic
+        chosen = invert_plateau(table, smoothing=2.0, **options)
+        assert chosen.smoothing == 2.0
+
+    def test_the_pick_is_the_corner(self) -> None:
+        factors = np.geomspace(0.01, 100.0, 9)
+        mse = np.array([1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 3.0, 6.0, 12.0])
+        roughness = np.array([12.0, 6.0, 3.0, 1.5, 1.0, 1.0, 1.0, 1.0, 1.0])
+        table = pd.DataFrame({"smoothing": factors, "mse": mse, "roughness": roughness})
+        assert pick_smoothing(table) == pytest.approx(factors[4])
+
+    def test_the_curve_plots_with_its_pick(self, automatic) -> None:  # type: ignore[no-untyped-def]
+        import matplotlib  # noqa: PLC0415
+
+        matplotlib.use("Agg")
+        *_, result = automatic
+        ax = result.l_curve.plot(chosen=1.35)
+        labels = [t.get_text() for t in ax.get_legend().get_texts()]
+        assert labels[0].startswith("pick")
+        assert labels[1] == "chosen 1.35"
+
+
+class TestCoverage:
+    def test_counts_per_interval_station_and_event(self) -> None:
+        table = pd.DataFrame(
+            {
+                "event": ["a", "a", "b", "b", "c"],
+                "station": ["X", "Y", "X", "Z", "Z"],
+                "rhyp": [2.0, 20.0, 3.0, 50.0, 90.0],
+            }
+        )
+        report = coverage(table, [1.0, 10.0, 100.0, 1000.0])
+        assert report.by_node["observations"].tolist() == [2, 3, 0]
+        assert report.by_node["events"].tolist() == [2, 3, 0]
+        assert len(report.empty_intervals) == 1
+        x = report.by_station.set_index("station").loc["X"]
+        assert (x["observations"], x["events"], x["min_km"]) == (2, 2, 2.0)
+        assert report.by_event.set_index("event").loc["c", "stations"] == 1
+        assert report.connected
+
+    def test_groups_that_share_no_event_are_separated(self) -> None:
+        table = pd.DataFrame(
+            {
+                "event": ["a", "a", "b", "b"],
+                "station": ["X", "Y", "Z", "W"],
+                "rhyp": [2.0, 20.0, 3.0, 50.0],
+            }
+        )
+        report = coverage(table)
+        assert not report.connected
+        assert sorted(report.groups) == [(("a",), ("X", "Y")), (("b",), ("W", "Z"))]
+
+    def test_distance_nodes(self) -> None:
+        nodes = distance_nodes([5.0, 50.0, 500.0], 3)
+        assert nodes.tolist() == pytest.approx([5.0, 50.0, 500.0])
+        assert distance_nodes([5.0, 50.0], 2, low=1.0)[0] == 1.0
+        with pytest.raises(ValueError, match="low < high"):
+            distance_nodes([5.0], 2)
+
+    def test_the_coverage_plot(self) -> None:
+        import matplotlib  # noqa: PLC0415
+
+        matplotlib.use("Agg")
+        table, *_ = _synthetic(n_events=10, seed=1)
+        fig = plot_coverage(table, _published()[0])
+        assert len(fig.axes) == 2
+
+
+def test_a_pick_at_the_end_of_the_scan_warns(monkeypatch: pytest.MonkeyPatch) -> None:
+    from specmod.inversion import plateau  # noqa: PLC0415
+
+    table, mw, *_ = _synthetic(n_events=30, seed=11)
+    monkeypatch.setattr(
+        plateau, "pick_smoothing", lambda t: float(t["smoothing"].iloc[-1])
+    )
+    with pytest.warns(UserWarning, match="end of the factors"):
+        plateau.scan_smoothing(
+            table,
+            [0.1, 1.0, 10.0],
             nodes_km=_published()[0],
             known_mw={"ev000": float(mw[0])},
         )
-        assert curve["misfit"].is_monotonic_increasing
-        assert curve["roughness"].is_monotonic_decreasing
