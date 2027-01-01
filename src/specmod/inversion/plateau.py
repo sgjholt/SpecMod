@@ -678,16 +678,18 @@ def _integrand(block: str, order: int, x: NDArray[np.float64]) -> Any:
     return constraint
 
 
-def _scale(problem: Problem) -> float:
+def _scale(problem: Problem, blocks: Sequence[str] | None = None) -> float:
     """The smoothing factor at which the roughness rows weigh as much as the
-    data rows on :math:`g`: ``sqrt(|J_g|² / |R|²)``, Frobenius norms."""
+    data rows on :math:`g`: ``sqrt(|J_g|² / |R|²)``, Frobenius norms. ``blocks``
+    names the smoothed blocks; by default, the spreading blocks."""
     rough = [c for c in problem.constraints if c.name.startswith("roughness")]
     if not rough:
         raise ValueError("the problem has no smoothing rows to scale")
     _, jacobian, _, _, _ = problem._linearise(problem.initial)
     rows = problem.observed.size
     data = 0.0
-    for block, _ in _spreading_blocks(problem):
+    names = [b for b, _ in _spreading_blocks(problem)] if blocks is None else blocks
+    for block in names:
         lo, hi = problem._block(block)
         data += float(np.sum(jacobian[:rows, lo:hi] ** 2))
     with float64():

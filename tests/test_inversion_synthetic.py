@@ -307,7 +307,10 @@ class TestIntegralSmoothing:
         once = self._g(table, 0.0125, smoothing_form="integral")
         twice = self._g(doubled, 0.0125, smoothing_form="integral")
         assert twice == pytest.approx(once, abs=1e-9)
-        raw = np.abs(self._g(doubled, 150.0) - self._g(table, 150.0)).max()
+        raw_form = {"smoothing_form": "rows"}
+        raw = np.abs(
+            self._g(doubled, 150.0, **raw_form) - self._g(table, 150.0, **raw_form)
+        ).max()
         assert raw > 1e-3
 
     def test_refining_the_nodes_keeps_the_curve(self) -> None:

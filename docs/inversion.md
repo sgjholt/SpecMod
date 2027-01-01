@@ -9,6 +9,8 @@ undetermined before it solves.
 `invert_plateau` uses it to solve for $\log_{10} G(R)$ at distance nodes and
 a correction $S_j$ per station from the long-period plateaus of many events
 ([Spreading and site terms from plateaus](#spreading-and-site-terms-from-plateaus)).
+`invert_git` solves for source, path and site spectra at each frequency
+([Source, path and site at each frequency](#source-path-and-site-at-each-frequency)).
 
 The module needs JAX:
 
@@ -912,6 +914,203 @@ grid = RegularGrid.spanning(flat.midpoints, [20, 20])
 in_cells = flat.lengths(grid, int(np.prod(grid.shape)))
 print(np.allclose(in_cells.sum(axis=1), flat.total_km()))
 ```
+
+## Source, path and site at each frequency
+
+`invert_git(table, ...)` solves, at each frequency $f$ on its own,
+
+$$\log_{10} A_{ij}(f) = \log_{10} E_i(f) + \log_{10} P(R_{ij}, f) + \log_{10} Z_j(f)$$
+
+for the source spectrum $E_i$ of each event, the path $P$ at distance nodes
+(non-parametric, interpolated and smoothed as $g$ is in the [plateau
+inversion](#spreading-and-site-terms-from-plateaus)) and the site response
+$Z_j$ of each station: the generalised inversion of Castro *et al.* (1990),
+in the form of Morasca *et al.* (2025), doi:10.1785/0220250042.
+
+Two levels are free at each frequency. A constant moved between every
+$E_i$ and $P$ changes no prediction; $P(R_\text{ref}, f) = 1$ fixes it, so
+$E_i$ is the spectrum at the reference distance, with the spreading and
+attenuation up to it. A constant moved between every $E_i$ and $Z_j$ changes
+none either; the site reference fixes it:
+
+| `site_reference` | Holds at each frequency | Puts into the source spectra |
+|---|---|---|
+| `"sum"` (default) | the mean of every site term is 0 | the mean site response, kappa included |
+| a site label, `"NET.STA"` | that station's term is 0 | that station's response |
+| `{label: known, ...}` | the mean over those stations of term minus known response is 0; `known` a number or a function of frequency | nothing, if the known responses are right |
+
+`result.site_reference` records, for each frequency, what held.
+
+`table` holds one row per record and frequency:
+
+| Column | Contents | Keyword |
+|---|---|---|
+| `event` | event label | `event_column` |
+| `network`, `station` or `id` | the site label `NET.STA` ([Site labels](#site-labels)) | `network_column`, `station_column` |
+| `rhyp` | distance, km | `distance_column` |
+| `frequency` | Hz; the rows at one frequency are that frequency's problem | `frequency_column` |
+| `log10_amplitude` | $\log_{10}$ spectral amplitude | `amplitude_column` |
+| a sigma column | optional, as for plateaus ([Plateau errors](#plateau-errors)) | `sigma_column` |
+
+Records that fail a signal-to-noise test at a frequency are simply absent
+from it, so each frequency has its own records. Before solving a frequency,
+`invert_git` checks that it has `min_records` (10), that its events and
+stations form one connected group, and that the constraints fix every level
+([What the data determine](#what-the-data-determine)); a frequency that
+fails gets a `status` saying why and no values.
+
+Keyword arguments beyond the plateau inversion's:
+
+| Argument | Default | Sets |
+|---|---|---|
+| `frequencies` | all in the table | the frequencies to solve; each must be in the table |
+| `reference_km` | the first node | where $P = 1$ |
+| `site_reference` | `"sum"` | the site level, above |
+| `smoothing` | `"auto"` | the smoothing factor; `"auto"` picks it from an L-curve at `smoothing_frequency` (by default the frequency with the most records) and holds it at every frequency, which the default integral form makes the same smoothness at each |
+| `min_records` | 10 | fewer records than this at a frequency: not solved |
+| `field_lengths`, `field_prior` | `None` | a field along the paths, below |
+
+### An example
+
+`synthetic.local_spectra(seed)` and `synthetic.regional_spectra(seed)` give
+the networks of [Synthetic networks](#synthetic-networks) as spectra, with
+known source spectra (Brune, a 3 MPa stress drop scattered by 0.2 in
+$\log_{10}$), $G(R)$, $Q(f) = Q_0 f^\eta$ and site responses (a level, a
+slope per decade and a kappa between 0.01 and 0.04 s), noise 0.1, and
+records dropped at a frequency where the signal is within a factor 3 of the
+noise. Three rock stations in each (flat, kappa 0.005 s) have known
+responses.
+
+| Case | Frequencies | $Q(f)$ | Known responses |
+|---|---|---|---|
+| `local_spectra` | 14, 0.5 to 25 Hz | $100 f^{0.7}$ | LA.S01 to LA.S03 |
+| `regional_spectra` | 12, 0.2 to 10 Hz | $300 f^{0.5}$ | RA.S01 to RA.S03 |
+
+```python
+from specmod.inversion.git import fit_attenuation, fit_sources, invert_git
+from specmod.inversion.synthetic import local_spectra
+
+spectra = local_spectra(0)
+git = invert_git(spectra.table, site_reference=spectra.reference_sites())
+print(git.frequencies[["frequency", "records", "events", "stations", "status", "misfit"]].round(3))
+print(git.site_reference[spectra.frequencies[0]])
+print(git.source_spectrum("ev000").round(3).head())
+print(git.site_response("LB.S04").round(3).head())
+```
+
+`git.sources` has `event`, `frequency`, `log10_e` and `stderr`; `git.paths`
+has `frequency`, `distance_km`, `log10_p`, `stderr` and `covered` (the node
+lies within that frequency's distances); `git.sites` has `station`,
+`frequency`, `log10_z` and `stderr`.
+
+### Moment, magnitude and corner frequency
+
+`fit_sources(result, ...)` fits
+$\log_{10} E_i(f) = \log_{10}\Omega_i + n \log_{10}(2\pi f) - \log_{10}(1 + (f/f_c)^\gamma)$
+to every event's source spectrum, weighted by its standard errors: `motion`
+sets $n$ (0 for displacement) and `gamma` is 2. $M_0$ is
+`seismic_moment(Omega, reference_km)` with `constants` and `spreading`
+(default $1/R$), since the source spectrum is at the reference distance.
+`attenuation` (from `fit_attenuation`, below) first removes the anelastic
+decay over the reference distance, which otherwise acts as a small kappa.
+`fit.table` has `event`, `log10_omega`, `m0`, `mw` with `mw_stderr`, `fc`
+with `fc_stderr`, `frequencies` and `misfit`.
+
+```python
+import numpy as np
+
+attenuation = fit_attenuation(git, velocity_km_s=spectra.velocity_km_s, hinges_km=[40.0, 70.0])
+sources = fit_sources(
+    git,
+    spreading=lambda r: 10 ** spectra.log10_g(np.asarray(r)),
+    known_mw=spectra.known_mw,
+    attenuation=attenuation,
+)
+both = sources.table.merge(spectra.events, on="event", suffixes=("", "_true"))
+mw_error = both["mw"] - both["mw_true"]
+fc_error = np.log10(both["fc"] / both["fc_true"])
+print(f"Mw error {mw_error.mean():+.3f} mean, {np.sqrt(np.mean(mw_error**2)):.3f} rms")
+print(f"log10 fc error {fc_error.mean():+.3f} mean, {np.sqrt(np.mean(fc_error**2)):.3f} rms")
+print(f"known Mw offset {sources.offset:+.3f} in log10 M0, over {sources.known} events")
+```
+
+`known_mw` compares the fitted $\log_{10} M_0$ of the events of known
+magnitude with theirs. `sources.offset` is the mean of known minus fitted,
+`offset_spread` its scatter, and `mw_calibrated` is every Mw shifted by it.
+The known moment ties only the long-period level: it holds below the known
+events' corner frequencies, where their spectra are flat. It cannot correct
+the site reference at higher frequencies, and every `fc` stays as fitted.
+
+On the two cases (seed 0), with the rock stations' known responses as the
+reference and the reference-distance decay removed:
+
+| | local | regional |
+|---|---|---|
+| path, rms | 0.041 | 0.067 |
+| site, rms | 0.015 | 0.031 |
+| Mw error, mean and rms | -0.002, 0.008 | -0.021, 0.022 |
+| Mw after the known-Mw offset, mean | +0.004 | +0.002 |
+| $\log_{10} f_c$ error, mean and rms | -0.020, 0.043 | +0.048, 0.051 |
+| error over standard error, Mw and $f_c$ | 0.65, 0.71 | 0.60, 0.54 |
+
+Without `attenuation`, the local Mw error is -0.025 and the $f_c$ error
+-0.041 on average.
+
+### The site reference and the corner frequency
+
+With `site_reference="sum"`, the mean site response goes into every source
+spectrum. Its kappa steepens the spectra at high frequency, and the corner
+frequencies come out low:
+
+```python
+summed = invert_git(spectra.table, site_reference="sum", smoothing=git.smoothing)
+summed_fit = fit_sources(summed, spreading=lambda r: 10 ** spectra.log10_g(np.asarray(r)), attenuation=attenuation)
+both = summed_fit.table.merge(spectra.events, on="event", suffixes=("", "_true"))
+print(f"log10 fc error with the sum: {np.log10(both['fc'] / both['fc_true']).mean():+.3f}")
+```
+
+On the local case, whose sites average a kappa of 0.0245 s, the corner
+frequencies come out 0.37 low in $\log_{10}$ (a factor 2.3), against 0.02
+with the rock references; Mw is off by -0.004. Use a reference whose
+response is known when the corner frequency matters.
+
+### Attenuation
+
+`fit_attenuation(result, velocity_km_s=, hinges_km=)` fits
+$\log_{10} P(R, f) = \log_{10} G(R) - \pi f (R - R_\text{ref}) \log_{10} e / (Q(f)\beta)$
+to the path terms: $G$ as power laws joined at `hinges_km`, one at the
+reference distance, and one $1/Q$ per frequency. A free $G$ at every node
+would trade off exactly with a $Q$ proportional to frequency, since both
+are linear in distance, so $G$ takes few slopes. `attenuation.quality` has
+`frequency`, `inverse_q`, `stderr` and `q`; `attenuation.slopes` each
+segment's slope; `attenuation.spreading` $\log_{10} G$ at the nodes. The
+path values at one frequency are correlated through the smoothing, which
+the weights ignore, so these standard errors are approximate.
+
+```python
+print(attenuation.slopes.round(3))
+print(attenuation.quality.assign(true=spectra.quality(attenuation.quality["frequency"])).round(1))
+```
+
+On the regional case (7 to 1,600 km), $Q$ comes back within 5 to 17% at
+1 Hz and above, and up to 1.8 times too high below, where $G$ and $Q$
+trade off over these distances. On the local case (5 to 115 km) it comes
+back 0.56 to 0.86 of the truth.
+
+### A field along the paths
+
+`field_lengths`, one row per table row and one column per cell (from
+[`geodesic_paths`](#long-paths) or `path_lengths`), adds $L\,q(f)$ to each
+record, $q$ one value per cell at each frequency in $\log_{10}$ amplitude per
+km: a 2D or 3D perturbation of the path. Its mean, weighted by the path
+length in each cell, is held at zero, so the node path $P$ keeps the
+average. `field_prior` is a damping sigma, or a function of the block name
+returning a constraint, such as `lambda b: soft("prior", covariance_prior(b,
+centres, covariance), 1.0)` ([Fields along ray paths](#fields-along-ray-paths)).
+`result.field` has `frequency`, `cell`, `value` and `stderr`. On the
+regional case with a 2 by 2 checkerboard of strength $2\times10^{-4} f^{0.5}$
+per km, the pattern came back with correlation 0.96, 0.99 and 1.00 at
+0.58, 2.4 and 7 Hz (`tests/test_inversion_git.py`).
 
 ## Worked example: Magna's published G(R) and station corrections
 

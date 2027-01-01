@@ -7,7 +7,7 @@ The usage guide is [Inverting for spreading and site terms](../inversion.md).
 |---|---|---|
 | Framework | any sum of terms, under hard and soft constraints | built |
 | Plateau inversion (G8 of [the Magna reproduction](magna-reproduction.md)) | $\log_{10} M_0$ per event, $\log_{10} G$ at distance nodes, $S_j$ per station, from long-period plateaus | built |
-| Generalised inversion (GIT) | source, attenuation and site terms at each of many frequencies | planned |
+| Generalised inversion (GIT) | source, attenuation and site terms at each of many frequencies | built |
 | 2D and 3D path terms | a field on cells along each path, kriged to any grid | built |
 
 ## Framework
@@ -176,24 +176,46 @@ two misfits agree on clean data (0.031–0.053 against 0.032–0.056) and Huber
 wins every draw with 5% bad data (0.035–0.078 against 0.127–0.177). A
 robust misfit needs its own smoothing pick.
 
-## Generalised inversion (planned)
-
-Observations are spectral amplitudes $\log_{10} A_{ij}(f_k)$ at discrete
-frequencies:
+## Generalised inversion
 
 $$\log_{10} A_{ij}(f) = \log_{10} E_i(f) + \log_{10} P(R_{ij}, f) + \log_{10} Z_j(f)$$
 
-- One problem per frequency, the same terms and constraints at each, batched
-  with `jax.vmap` or solved as one block-diagonal system.
-- Path: non-parametric, nodes in distance as in the plateau inversion, with
-  $P = 1$ at a reference distance; or parametric, $G(R)\,e^{-\pi f R/(Q(f)\beta)}$.
-- Site: a reference station or the average of a reference set fixed to 1
-  (or to a known amplification), hard or soft.
-- Source: free per event and frequency, or constrained to an $\omega^2$ model
-  with the known moments, soft.
-- Method from Morasca *et al.* (2025), doi:10.1785/0220250042, from the
-  published equations. Their GITpy is GPL v3 or later and SpecMod is MIT, so
-  none of its code is read into or ported to SpecMod.
+Method from Castro *et al.* (1990) and Morasca *et al.* (2025),
+doi:10.1785/0220250042, from the published form. Their GITpy is GPL v3 or
+later and SpecMod is MIT, so none of its code is read into or ported to
+SpecMod.
+
+| Choice | Built as | Settled by |
+|---|---|---|
+| Problems | one per frequency, each with the records that frequency has; nodes shared by every frequency | the request: records differ by frequency after the signal-to-noise check |
+| Path | non-parametric: values at distance nodes, interpolated as in the plateau inversion, smoothed with the plateau defaults (curvature, integral form), one factor picked by L-curve at the frequency with most records and held at every frequency | reuse of the plateau inversion |
+| Source against path | hard: $P(R_\text{ref}, f) = 1$, $R_\text{ref}$ the first node by default | suggested on request, built |
+| Source against site | hard: the mean of every site term is 0 (default), one station's term is 0, or the mean over named stations of term minus known response is 0; the choice is reported per frequency | suggested on request, built |
+| Checks | per frequency: enough records, one connected group of events and stations, every level fixed; a frequency that fails is reported with no values | suggested on request, built |
+| Source model | `fit_sources`: $\log_{10}\Omega + n \log_{10}(2\pi f) - \log_{10}(1 + (f/f_c)^\gamma)$ per event, weighted by the inversion's standard errors; $M_0$ from $\Omega$ at the reference distance | the request: Mw and fc |
+| Known Mw | the mean of known minus fitted $\log_{10} M_0$ over the known events, reported and applied as `mw_calibrated`; it ties only the long-period level | suggested on request, built |
+| Attenuation | `fit_attenuation`: $G(R)$ as power laws joined at given hinges, one $1/Q$ per frequency; a free $G$ per node trades off exactly with $Q \propto f$ | suggested on request (parametric paths), built as a second step |
+| 2D/3D | `field_lengths`: a field on cells added along each path, its path-weighted mean held at zero, with a damping or covariance prior | the request |
+| Solve | least squares, direct, by default; misfit and algorithm passed through | the request |
+
+Measured on the synthetic networks (seed 0), rock stations' known responses
+as the reference, reference-distance decay removed: path rms 0.041 (local)
+and 0.067 (regional); site rms 0.015 and 0.031; Mw error -0.002 and -0.021
+on average, 0.008 and 0.022 rms, +0.004 and +0.002 after the known-Mw offset;
+$\log_{10} f_c$ error -0.020 and +0.048 on average, 0.043 and 0.051 rms;
+errors over standard errors spread by 0.54 to 0.71. With the site terms
+summing to zero, the local corner frequencies come out 0.37 low in
+$\log_{10}$: the sites' mean kappa, 0.0245 s, goes into the sources. $Q$
+comes back within 5 to 17% at 1 Hz and above on the regional case and 0.56
+to 0.86 of the truth on the local one.
+
+Constrained steps are solved in the hard constraints' null space. Solved
+through the normal matrix, a constraint beside data rows of order $10^3$
+(path lengths in km) was left at $10^{-4}$; in the null space it holds to
+rounding. The plateau inversion's published numbers and the Yellowstone
+reproduction are unchanged by it.
+
+Next: the comparison with GITpy, then Snoke's method.
 
 ## 2D and 3D path terms
 
@@ -201,7 +223,7 @@ $$\log_{10} A_{ij}(f) = \log_{10} E_i(f) + \log_{10} P(R_{ij}, f) + \log_{10} Z_
 |---|---|
 | Cells | any layout from `specmod.inversion.cells`: `RegularGrid`, `VoronoiCells` (even or random), or the modeller's own, in 2D or 3D |
 | Coordinates | east, north and depth in km from a `Projection` (azimuthal equidistant centred on the data by default); a straight path in it stands for the source-station geodesic, within 0.01 km in length over the Yellowstone paths; `field_table` converts a field back to longitude and latitude with the CRS |
-| Long paths | `geodesic_paths`: pieces along the WGS84 geodesic, projected, with true lengths; in 3D the straight chord through the Earth (default) or the geodesic with depth linear along it (`through="surface"`). A straight line in the centred projection strays from the projected geodesic by up to 0.17 km within 400 km of the centre, 2.9 km within 1,000 km and 23.6 km within 2,000 km (400 random pairs about two centres; James measured 0.2, 3 and 24). The Yellowstone study keeps straight lines: its paths are within 400 km. Added on review of PR #74. James: chord by default; `"surface"` for Lg |
+| Long paths | `geodesic_paths`: pieces along the WGS84 geodesic, projected, with true lengths; in 3D the straight chord through the Earth (default) or the geodesic with depth linear along it (`through="surface"`). A straight line in the centred projection strays from the projected geodesic by up to 0.17 km within 400 km of the centre, 2.9 km within 1,000 km and 23.6 km within 2,000 km (400 random pairs about two centres). The Yellowstone study keeps straight lines: its paths are within 400 km. Added on review of PR #74. James: chord by default; `"surface"` for Lg |
 | Path term | `path_lengths` gives each straight path's length in each cell (pieces no longer than `step`, each in the cell of its midpoint); `path_integral` is $L q$ |
 | Continuous field | `krige`: ordinary or simple kriging of cell values to any points, with each value's variance added to the diagonal; resampling to another grid is kriging to its centres |
 | Several layouts | `mean_field`: the mean of layouts' solutions, each kriged to common points |
@@ -241,4 +263,4 @@ slightly worse in seed 1 (0.25 against 0.24).
 
 Not built: curved rays.
 
-Snoke's integral method is out of scope for now.
+Snoke's integral method comes after the GITpy comparison.
