@@ -25,7 +25,7 @@ import contextlib
 import itertools
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 import jax
 import jax.numpy as jnp
@@ -178,7 +178,9 @@ class Solution:
     degrees_of_freedom: int
     iterations: int
     converged: bool
-    identifiability: Identifiability
+    #: The check run before solving; ``None`` after ``solve(method="cg")``,
+    #: which skips it.
+    identifiability: Identifiability | None
 
     def table(self, block: str) -> Any:
         """One block as a DataFrame: ``label``, ``value``, ``stderr``."""
@@ -443,6 +445,9 @@ class Problem:
         max_iterations: int = 20,
         tolerance: float = 1e-10,
         scale_covariance: bool = True,
+        method: Literal["dense", "cg"] = "dense",
+        cg_tolerance: float = 1e-10,
+        cg_iterations: int | None = None,
     ) -> Solution:
         """Gauss-Newton steps under the hard constraints, to convergence.
 
@@ -451,7 +456,23 @@ class Problem:
         step, relative to the parameters. ``scale_covariance`` multiplies the
         covariance by the misfit per degree of freedom, for ``sigma`` known
         only in relative terms.
+
+        ``method="cg"`` never forms the Jacobian: each step solves the normal
+        equations by conjugate gradients, with products from
+        :func:`jax.linearize` and :func:`jax.vjp`. It takes soft constraints
+        only, skips :meth:`check`, and reports no standard errors (``nan``).
+        ``cg_tolerance`` and ``cg_iterations`` bound each conjugate-gradient
+        solve.
         """
+        if method == "cg":
+            return self._solve_cg(
+                max_iterations=max_iterations,
+                tolerance=tolerance,
+                cg_tolerance=cg_tolerance,
+                cg_iterations=cg_iterations,
+            )
+        if method != "dense":
+            raise ValueError(f"method must be 'dense' or 'cg', got {method!r}")
         report = self.check()
         if not report.determined:
             raise UnderdeterminedError(str(report))
@@ -497,6 +518,72 @@ class Problem:
             iterations=iterations,
             converged=converged,
             identifiability=report,
+        )
+
+    def _solve_cg(
+        self,
+        *,
+        max_iterations: int,
+        tolerance: float,
+        cg_tolerance: float,
+        cg_iterations: int | None,
+    ) -> Solution:
+        if any(c.is_hard for c in self.constraints):
+            raise ValueError(
+                "method='cg' takes soft constraints only; make the hard ones soft "
+                "with a small sigma, or use method='dense'"
+            )
+        from jax.scipy.sparse.linalg import cg  # noqa: PLC0415
+
+        soft_fn = self._constraint_fn(list(self.constraints))
+        x = self.initial.copy()
+        converged = False
+        iterations = 0
+        with float64():
+            predict = self._predict_fn()
+            sigma = jnp.asarray(self.sigma).ravel()
+            observed = jnp.asarray(self.observed).ravel()
+
+            def rows(v: jax.Array) -> jax.Array:
+                return jnp.concatenate([jnp.ravel(predict(v)) / sigma, soft_fn(v)])
+
+            n_soft = soft_fn(jnp.asarray(x)).shape[0]
+            target = jnp.concatenate([observed / sigma, jnp.zeros(n_soft)])
+            for iterations in range(1, max_iterations + 1):  # noqa: B007
+                xj = jnp.asarray(x)
+                value, forward = jax.linearize(rows, xj)
+                _, backward = jax.vjp(rows, xj)
+
+                def normal(v: jax.Array, f: Any = forward, b: Any = backward) -> Any:
+                    return b(f(v))[0]
+
+                rhs = backward(target - value)[0]
+                step, _ = cg(  # type: ignore[no-untyped-call]
+                    normal, rhs, tol=cg_tolerance, maxiter=cg_iterations
+                )
+                step_np = np.asarray(step, dtype=np.float64)
+                x = x + step_np
+                if np.linalg.norm(step_np) <= tolerance * (1.0 + np.linalg.norm(x)):
+                    converged = True
+                    break
+            data_residual = np.asarray(observed - jnp.ravel(predict(jnp.asarray(x))))
+
+        weighted = data_residual / self.sigma.ravel()
+        n_data = self.observed.size
+        nan = np.full(self.n_parameters, np.nan)
+        return Solution(
+            parameters={
+                name: np.array(x[lo:hi]) for name, (lo, hi) in self._offsets.items()
+            },
+            stderr={name: nan[lo:hi] for name, (lo, hi) in self._offsets.items()},
+            labels=self.labels,
+            covariance=np.empty((0, 0)),
+            residuals=data_residual.reshape(self.observed.shape),
+            misfit=float(np.sqrt(weighted @ weighted / n_data)),
+            degrees_of_freedom=n_data - self.n_parameters,
+            iterations=iterations,
+            converged=converged,
+            identifiability=None,
         )
 
 

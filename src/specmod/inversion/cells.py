@@ -165,6 +165,11 @@ class VoronoiCells:
                     seeds[k] = members.mean(axis=0)
         return cls(seeds)
 
+    @property
+    def centres(self) -> NDArray[np.float64]:
+        """The seeds, in label order."""
+        return self.seeds
+
     def assign(self, points: ArrayLike) -> NDArray[np.int64]:
         return _nearest(self.seeds, _points(points))
 

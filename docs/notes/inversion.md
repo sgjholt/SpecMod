@@ -8,7 +8,7 @@ The usage guide is [Inverting for spreading and site terms](../inversion.md).
 | Framework | any sum of terms, under hard and soft constraints | built |
 | Plateau inversion (G8 of [the Magna reproduction](magna-reproduction.md)) | $\log_{10} M_0$ per event, $\log_{10} G$ at distance nodes, $S_j$ per station, from long-period plateaus | built |
 | Generalised inversion (GIT) | source, attenuation and site terms at each of many frequencies | planned |
-| 2D and 3D path terms | attenuation on a grid of cells along each path | planned |
+| 2D and 3D path terms | a field on cells along each path, kriged to any grid | built |
 
 ## Framework
 
@@ -107,16 +107,46 @@ $$\log_{10} A_{ij}(f) = \log_{10} E_i(f) + \log_{10} P(R_{ij}, f) + \log_{10} Z_
   published equations. Their GITpy is GPL v3 or later and SpecMod is MIT, so
   none of its code is read into or ported to SpecMod.
 
-## 2D and 3D path terms (planned)
+## 2D and 3D path terms
 
-- Path attenuation as a field on a grid of cells; each path term integrates it
-  along the source-station ray (straight rays first).
-- Parameters grow with the grid, so the matrix is not formed:
-  `jax.linearize` gives $A v$ and `jax.linear_transpose` $A^\mathsf{T} v$, and
-  conjugate gradients solve the normal equations, with hard constraints by
-  projection.
-- Smoothing and damping as soft constraints on the grid.
-- Checkerboard recovery tests: a known alternating pattern, synthetic data
-  through the same rays, and the recovered pattern compared cell by cell.
+| Piece | Built as |
+|---|---|
+| Cells | any layout from `specmod.inversion.cells`: `RegularGrid`, `VoronoiCells` (even or random), or the modeller's own, in 2D or 3D |
+| Path term | `path_lengths` gives each straight path's length in each cell (pieces no longer than `step`, each in the cell of its midpoint); `path_integral` is $L q$ |
+| Continuous field | `krige`: ordinary or simple kriging of cell values to any points, with each value's variance added to the diagonal; resampling to another grid is kriging to its centres |
+| Several layouts | `mean_field`: the mean of layouts' solutions, each kriged to common points |
+| Prior | `covariance_prior`: rows $W q$ with $W^\mathsf{T}W = C^{-1}$, as a soft constraint |
+| Covariance | one `Covariance` (exponential, Gaussian or Matérn 3/2; sill and length) for both the prior and the kriging |
+| Large problems | `solve(method="cg")`: conjugate gradients on the normal equations, products from `jax.linearize` and `jax.vjp`, no matrix formed; soft constraints only, no standard errors |
+
+Tests: checkerboards on a regular grid (2 × 2 and 4 × 4 squares, 1,500
+random paths) come back with correlation above 0.9 and the right sign in
+more than 90% of cells; a Voronoi checkerboard without noise comes back
+exactly; on a smooth random field the covariance prior beats the mean of
+several layouts, which beats one layout (`tests/test_inversion_field.py`).
+
+On 2,500 Yellowstone event-to-station paths
+(`studies/ypml_recalibration/field_synthetic.py`, defaults): a Matérn 3/2
+field with correlation length 80 km on a 4 km grid, noise of 10% of the
+data's standard deviation, 100 even Voronoi cells with prior standard
+deviation 0.5 per cell. Error relative to the field's standard deviation,
+over the 1,329 grid cells a path crosses:
+
+| Method | Error |
+|---|---|
+| one layout, cell values | 1.01 |
+| one layout, kriged | 0.58 |
+| mean of 15 layouts, kriged | 0.29 |
+| covariance prior, true length | 0.13 |
+| covariance prior, half the length | 0.14 |
+| covariance prior, twice the length | 0.17 |
+
+The levels depend on the noise, correlation length, cell count and damping;
+one layout's cell values are the most sensitive to them (0.88 to 1.80 over
+eight settings tried). In all eight, one layout's cell values, one layout
+kriged and the mean of layouts came in that order, worst first; the prior,
+run at two of them, was best in both.
+
+Not built: curved rays.
 
 Snoke's integral method is out of scope for now.

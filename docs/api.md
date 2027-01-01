@@ -110,6 +110,7 @@ shows them in use.
 ```{eval-rst}
 .. automodule:: specmod.inversion
 .. automodule:: specmod.inversion.terms
+.. automodule:: specmod.inversion.field
 ```
 
 ## Output
