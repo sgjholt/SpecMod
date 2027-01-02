@@ -4,14 +4,20 @@ Each observation is one station's plateau from one event:
 
 .. math::
 
-    \\log_{10}\\Omega_{ij} = \\log_{10} M_{0,i} - \\log_{10} K_i
+    \\log_{10}\\Omega_{ij} = \\log_{10} M_{0,i}
+        - \\log_{10}\\frac{4\\pi\\rho_i\\beta_i^3 R_0}{R_{\\theta\\phi} F}
         + g(R_{ij}) + S_j
 
 :math:`g` is :math:`\\log_{10} G` at distance nodes, interpolated linearly in
 :math:`\\log_{10} R` (or in :math:`R`) between them, the form
 :class:`specmod.spreading.Tabulated` reads back. :math:`S_j` is the station
 correction :func:`specmod.magnitude.station_moments` applies, and
-:math:`K_i = 4\\pi\\rho\\beta^3 R_0 / (\\Theta F)` comes from
+The subtracted factor is the moment conversion constant, from
+:math:`M_0 = 4\\pi\\rho\\beta^3 R\\,\\Omega_0 / (R_{\\theta\\phi} F)` at
+:math:`R_0 = 1` km: :math:`\\rho_i` and :math:`\\beta_i` are the density and
+shear velocity at event :math:`i`'s source, :math:`\\Omega_0` the plateau at
+distance :math:`R`, :math:`R_{\\theta\\phi}` the average radiation pattern and
+:math:`F` the free-surface factor. The density and velocity come from
 :class:`specmod.magnitude.MediumConstants`, or from a layered medium at each
 event's source depth. With ``spreading_by``, each group of observations (a
 phase, a region) has its own :math:`g`.
@@ -91,8 +97,10 @@ _SITE_LABEL = "_site"
 _SIGMA = "_sigma"
 
 
-def _log10_k(constants: MediumConstants | None) -> float:
-    """``log10 K``: the moment of a 1 m s plateau at 1 km under unit spreading."""
+def _log10_conversion(constants: MediumConstants | None) -> float:
+    """``log10`` of the moment conversion constant, ``4 pi rho beta^3 R0 /
+    (R_thetaphi F)``: the moment of a 1 m s plateau at 1 km under unit
+    spreading."""
     return math.log10(
         float(seismic_moment(np.array([1.0]), np.array([1.0]), constants=constants)[0])
     )
@@ -223,9 +231,10 @@ def _event_constants(
     medium: LayeredMedium | None,
     depth_column: str,
 ) -> tuple[NDArray[np.float64], list[str]]:
-    """``log10 K`` per event, and where each event's constants came from."""
+    """``log10`` of each event's moment conversion constant, and where its
+    density and velocity came from."""
     if medium is None:
-        base = _log10_k(constants)
+        base = _log10_conversion(constants)
         return np.full(len(events), base), ["constant"] * len(events)
     if depth_column not in frame.columns:
         raise ValueError(
@@ -238,7 +247,7 @@ def _event_constants(
         raw = depth.get(event)
         value = float(raw) if raw is not None and np.isfinite(raw) else None
         at_source, label = source_constants(medium, value, fallback=constants)
-        values.append(_log10_k(at_source))
+        values.append(_log10_conversion(at_source))
         labels.append(label)
     return np.asarray(values), labels
 
@@ -351,7 +360,7 @@ def _spreading_parts(
     return blocks, spreading, rows
 
 
-def _row_log10_k(
+def _row_log10_conversion(
     frame: Any,
     events: Sequence[Hashable],
     event_code: NDArray[Any],
@@ -364,7 +373,8 @@ def _row_log10_k(
     group_medium: Mapping[str, LayeredMedium],
     depth_column: str,
 ) -> NDArray[np.float64]:
-    """``log10 K`` for each row: its event's, from its group's constants and
+    """``log10`` of the moment conversion constant for each row: its event's,
+    from its group's constants and
     medium where given, otherwise from ``constants`` and ``medium``."""
     base, _ = _event_constants(
         frame,
@@ -486,9 +496,10 @@ def plateau_problem(
     per group with ``spreading_by``) and ``"site"`` (:math:`S_j` per site
     label; ``"site:<group>"`` per group with ``site_by_group``). Data columns
     are ``"event"`` and ``"station"`` (integer codes), ``"distance"`` (km) and
-    ``"log10_k"``. ``terms`` and ``constraints`` are
-    added to the built-in ones. The keywords are described in the guide's
-    table.
+    ``"log10_conversion"`` (``log10`` of the row's moment conversion
+    constant, ``4 pi rho beta^3 R0 / (R_thetaphi F)`` with ``R0`` = 1 km).
+    ``terms`` and ``constraints`` are added to the built-in ones. The keywords
+    are described in the guide's table.
     """
     if interpolation not in ("log_distance", "distance"):
         raise ValueError(f"unknown interpolation {interpolation!r}")
@@ -520,7 +531,7 @@ def plateau_problem(
         "event": event_code,
         "station": station_code,
         "distance": distance,
-        "log10_k": _row_log10_k(
+        "log10_conversion": _row_log10_conversion(
             frame,
             events,
             event_code,
@@ -561,7 +572,7 @@ def plateau_problem(
     parameters: dict[str, Sequence[Hashable]] = {SOURCE: events, **curves, **sites}
 
     built = [
-        Term("source", lambda p, d: p[SOURCE][d["event"]] - d["log10_k"]),
+        Term("source", lambda p, d: p[SOURCE][d["event"]] - d["log10_conversion"]),
         Term("spreading", spreading),
         Term("site", site_term),
     ]
@@ -678,16 +689,18 @@ def _integrand(block: str, order: int, x: NDArray[np.float64]) -> Any:
     return constraint
 
 
-def _scale(problem: Problem) -> float:
+def _scale(problem: Problem, blocks: Sequence[str] | None = None) -> float:
     """The smoothing factor at which the roughness rows weigh as much as the
-    data rows on :math:`g`: ``sqrt(|J_g|² / |R|²)``, Frobenius norms."""
+    data rows on :math:`g`: ``sqrt(|J_g|² / |R|²)``, Frobenius norms. ``blocks``
+    names the smoothed blocks; by default, the spreading blocks."""
     rough = [c for c in problem.constraints if c.name.startswith("roughness")]
     if not rough:
         raise ValueError("the problem has no smoothing rows to scale")
     _, jacobian, _, _, _ = problem._linearise(problem.initial)
     rows = problem.observed.size
     data = 0.0
-    for block, _ in _spreading_blocks(problem):
+    names = [b for b, _ in _spreading_blocks(problem)] if blocks is None else blocks
+    for block in names:
         lo, hi = problem._block(block)
         data += float(np.sum(jacobian[:rows, lo:hi] ** 2))
     with float64():
@@ -796,11 +809,12 @@ class PlateauInversion:
     ``stderr`` and ``n`` (observations), and ``group`` with
     ``site_by_group``; ``events`` has ``event``,
     ``log10_m0``, ``mw``, ``stderr`` (of ``log10_m0``), ``mw_stderr``, ``n``
-    and ``medium`` (where its :math:`K` came from). ``smoothing`` is the factor
-    used; ``l_curve`` is the scan it was picked from, or ``None`` when it was
-    given. ``observations`` has one row per observation used: ``event``,
-    ``station``, ``distance_km``, ``residual`` (observed minus predicted
-    :math:`\\log_{10}\\Omega`), ``sigma``, and ``group`` with ``spreading_by``.
+    and ``medium`` (where its density and velocity came from). ``smoothing``
+    is the factor used; ``l_curve`` is the scan it was picked from, or
+    ``None`` when it was given. ``observations`` has one row per observation
+    used: ``event``, ``station``, ``distance_km``, ``residual`` (observed minus
+    predicted :math:`\\log_{10}\\Omega`), ``sigma``, and ``group`` with
+    ``spreading_by``.
     """
 
     spreading: Any

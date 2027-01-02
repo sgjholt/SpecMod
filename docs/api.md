@@ -114,6 +114,7 @@ shows them in use.
 .. automodule:: specmod.inversion.anchors
 .. automodule:: specmod.inversion.field
 .. automodule:: specmod.inversion.synthetic
+.. automodule:: specmod.inversion.git
 ```
 
 ## Output

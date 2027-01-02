@@ -310,16 +310,21 @@ def _kkt_step(
     c: NDArray[np.float64],
     t: NDArray[np.float64],
 ) -> NDArray[np.float64]:
-    """``argmin |A d - b|`` subject to ``C d = t``."""
+    """``argmin |A d - b|`` subject to ``C d = t``.
+
+    Solved in the null space of ``C``: ``d = d0 + Z y``, with ``C d0 = t`` and
+    ``Z`` spanning the null space, then ``y`` by least squares on ``A Z``. The
+    hard constraints then hold to rounding whatever the scale of the data
+    rows, which a KKT system solved through the normal matrix does not
+    guarantee, and the normal matrix is never formed.
+    """
     n = a.shape[1]
-    normal = a.T @ a
-    rhs = a.T @ b
-    m = c.shape[0]
-    if m == 0:
-        return np.asarray(np.linalg.solve(normal, rhs), dtype=np.float64)
-    kkt = np.block([[normal, c.T], [c, np.zeros((m, m))]])
-    solution = np.linalg.lstsq(kkt, np.concatenate([rhs, t]), rcond=None)[0]
-    return np.asarray(solution[:n], dtype=np.float64)
+    if c.shape[0] == 0:
+        return np.asarray(np.linalg.lstsq(a, b, rcond=None)[0], dtype=np.float64)
+    particular = np.linalg.lstsq(c, t, rcond=None)[0]
+    z = _null_space(c, n)
+    y = np.linalg.lstsq(a @ z, b - a @ particular, rcond=None)[0]
+    return np.asarray(particular + z @ y, dtype=np.float64)
 
 
 def _constrained_inverse(

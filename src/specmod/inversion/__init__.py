@@ -10,6 +10,7 @@ installs JAX.
   your own) and the algorithm (direct, conjugate gradients, L-BFGS,
   Metropolis sampling, your own), chosen separately in :meth:`Problem.solve`.
 - :func:`invert_plateau`: spreading and site terms from long-period plateaus.
+- :func:`invert_git`: source, path and site spectra at each frequency.
 - :func:`coverage`, :func:`plot_coverage`, :func:`distance_nodes`: what the
   observations reach, before inverting.
 - :func:`limit_per_cell` with :class:`RegularGrid`, :class:`VoronoiCells` or
@@ -52,6 +53,15 @@ from .explore import (
     with_nodes,
 )
 from .geo import Projection, geodesic_distance_km
+from .git import (
+    AttenuationFit,
+    GeneralisedInversion,
+    SourceFit,
+    fit_attenuation,
+    fit_sources,
+    git_problem,
+    invert_git,
+)
 from .plateau import (
     SMOOTHING_SPAN,
     LCurve,
@@ -80,6 +90,7 @@ __all__ = [
     "LBFGS",
     "NODES_PER_DECADE",
     "SMOOTHING_SPAN",
+    "AttenuationFit",
     "Bootstrap",
     "CellLayout",
     "CellSelection",
@@ -88,6 +99,7 @@ __all__ = [
     "Coverage",
     "CustomMisfit",
     "Direct",
+    "GeneralisedInversion",
     "Huber",
     "Identifiability",
     "LCurve",
@@ -98,6 +110,7 @@ __all__ = [
     "Projection",
     "RegularGrid",
     "Solution",
+    "SourceFit",
     "Term",
     "UnderdeterminedError",
     "VoronoiCells",
@@ -105,8 +118,12 @@ __all__ = [
     "bootstrap_plateau",
     "coverage",
     "distance_nodes",
+    "fit_attenuation",
+    "fit_sources",
     "geodesic_distance_km",
+    "git_problem",
     "hard",
+    "invert_git",
     "invert_plateau",
     "limit_per_cell",
     "node_diagnostics",

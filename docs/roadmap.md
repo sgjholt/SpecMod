@@ -245,9 +245,10 @@ notes/magna-reproduction
 ### Spectral inversion
 
 `specmod.inversion`, in the `inversion` extra: least squares over terms
-written as functions, with hard and soft constraints, and the plateau
-inversion for spreading and site terms. Then a generalised inversion at
-discrete frequencies, and 2D and 3D path terms.
+written as functions, with hard and soft constraints; the plateau inversion
+for spreading and site terms; the generalised inversion for source, path and
+site spectra at each frequency; and 2D and 3D path terms. Next, a
+comparison of the generalised inversion with GITpy, then Snoke's method.
 [The design](notes/inversion.md) lists what is built and what is open.
 
 ```{toctree}

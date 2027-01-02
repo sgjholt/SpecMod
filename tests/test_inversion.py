@@ -5,11 +5,14 @@ has a closed-form answer to compare against.
 
 The plateau tests make synthetic plateaus from known values,
 
-    log10 Ω_ij = log10 M0_i - log10 K + g(R_ij) + S_j + ε_ij,
+    log10 Ω_ij = log10 M0_i - log10(4π rho beta³ R0 / (R_θφ F)) + g(R_ij) + S_j + ε_ij,
 
-with g = log10 G at distance nodes and S_j the station corrections published
-for Magna (Tables S3 and S4), and ε Gaussian noise; then check that the
-inversion returns those values within its own standard errors.
+the second term the moment conversion constant with R0 = 1 km (rho and beta
+the density and shear velocity at the source, R_θφ the average radiation
+pattern, F the free-surface factor), g = log10 G at distance nodes, S_j the
+station corrections published for Magna (Tables S3 and S4), and ε Gaussian
+noise; then check that the inversion returns those values within its own
+standard errors.
 """
 
 from __future__ import annotations
@@ -42,7 +45,7 @@ from specmod.inversion import (  # noqa: E402
 )
 from specmod.inversion.anchors import hutton_boore_1987  # noqa: E402
 from specmod.inversion.bootstrap import multiplicities, resample  # noqa: E402
-from specmod.inversion.plateau import _log10_k  # noqa: E402
+from specmod.inversion.plateau import _log10_conversion  # noqa: E402
 from specmod.inversion.terms import (  # noqa: E402
     codes,
     dtd,
@@ -402,7 +405,8 @@ def _synthetic(
 ) -> tuple[pd.DataFrame, np.ndarray, np.ndarray, np.ndarray]:
     """Plateaus from the published G(R) and S_j.
 
-    log10 Ω = 1.5*Mw + 9.1 - log10 K + g(R) + S_j + ε, with g and S_j from Magna
+    log10 Ω = 1.5*Mw + 9.1 - log10 C + g(R) + S_j + ε, C the moment conversion
+    constant, with g and S_j from Magna
     Tables S3 and S4 (S_j shifted to sum to zero), Mw uniform on 1-4, 8-29
     stations per event at distances log-uniform on 1.2-399 km, and ε normal with
     standard deviation ``noise``. Returns the table, Mw, g and S_j.
@@ -419,7 +423,7 @@ def _synthetic(
     table["llpsp"] = (
         1.5 * mw[table["i"]]
         + 9.1
-        - _log10_k(None)
+        - _log10_conversion(None)
         + np.interp(np.log10(table["rhyp"]), np.log10(nodes), g)
         + s[table["j"]]
         + rng.normal(0.0, noise, len(table))
@@ -466,7 +470,8 @@ class TestPlateauRecovery:
 
     def test_known_moments_hold_and_the_rest_are_recovered(self, recovered) -> None:  # type: ignore[no-untyped-def]
         """The nine tied events keep their Mw exactly; the others come back with z root
-        mean square near 1. Without a medium every event's K is the constant one.
+        mean square near 1. Without a medium every event has the same density and
+        velocity.
         """
         _, mw, *_, result = recovered
         assert result.events["mw"][:9].to_numpy() == pytest.approx(mw[:9], abs=1e-10)
@@ -616,19 +621,19 @@ class TestPlateauOptions:
 
 
 class TestSourceMedium:
-    """K per event from a layered medium at each event's source depth.
+    """Density and velocity at each event's source depth from a layered medium.
 
-    K = 4*pi*rho*beta³*R0/(Theta*F) depends on the density rho and velocity
-    beta at the source. The plateaus are made with each event's own K: shallow
-    events (2 km) in the top layer, deep ones (9 km) in the bottom, 0.29 apart
-    in log10 K, 0.19 in Mw. Inverted with the same medium, the two groups must
-    come back without that offset.
+    The moment conversion constant 4*pi*rho*beta³*R0/(R_θφ*F) depends on the
+    density rho and velocity beta at the source. The plateaus are made with
+    each event's own: shallow events (2 km) in the top layer, deep ones (9 km)
+    in the bottom, 0.29 apart in its log10, 0.19 in Mw. Inverted with the same
+    medium, the two groups must come back without that offset.
     """
 
     def test_each_event_takes_its_own_constants(self) -> None:
         """Labels name each event's layer and depth, an event without a depth falls
-        back to the constant K, and the mean Mw error of deep and shallow events
-        agrees within 0.05.
+        back to the constant density and velocity, and the mean Mw error of deep
+        and shallow events agrees within 0.05.
         """
         medium = LayeredMedium(
             tops_km=(0.0, 5.0), velocity=(3000.0, 3600.0), density=(2500.0, 2800.0)
@@ -639,13 +644,13 @@ class TestSourceMedium:
         table.loc[table["i"] == 79, "depth_km"] = np.nan
         k = np.array(
             [
-                _log10_k(source_constants(medium, d, fallback=None)[0])
+                _log10_conversion(source_constants(medium, d, fallback=None)[0])
                 if np.isfinite(d)
-                else _log10_k(None)
+                else _log10_conversion(None)
                 for d in depth[table["i"]]
             ]
         )
-        table["llpsp"] = table["llpsp"] + _log10_k(None) - k
+        table["llpsp"] = table["llpsp"] + _log10_conversion(None) - k
         result = invert_plateau(
             table,
             nodes_km=_published()[0],
@@ -656,7 +661,8 @@ class TestSourceMedium:
         assert result.events["medium"][0] == "layered at 2 km"
         assert result.events["medium"][1] == "layered at 9 km"
         assert result.events["medium"][79] == "constant (no source depth)"
-        # Deep events have 0.29 larger log10 K than shallow ones, 0.19 in Mw.
+        # Deep events' moment conversion constant is 0.29 larger in log10
+        # than shallow ones', 0.19 in Mw.
         # Taken per event, the two groups come back without that offset.
         error = (result.events["mw"] - mw).to_numpy()[2:79]
         deep = (depth == 9.0)[2:79]
@@ -909,7 +915,7 @@ def _bent(seed: int = 3) -> tuple[pd.DataFrame, dict[str, float], Any]:
     table["llpsp"] = (
         1.5 * mw[table["i"]]
         + 9.1
-        - _log10_k(None)
+        - _log10_conversion(None)
         + g_true(table["rhyp"])
         + site[table["j"]]
         + rng.normal(0, 0.15, len(table))

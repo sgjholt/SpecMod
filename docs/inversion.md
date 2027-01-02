@@ -9,6 +9,8 @@ undetermined before it solves.
 `invert_plateau` uses it to solve for $\log_{10} G(R)$ at distance nodes and
 a correction $S_j$ per station from the long-period plateaus of many events
 ([Spreading and site terms from plateaus](#spreading-and-site-terms-from-plateaus)).
+`invert_git` solves for source, path and site spectra at each frequency
+([Source, path and site at each frequency](#source-path-and-site-at-each-frequency)).
 
 The module needs JAX:
 
@@ -34,9 +36,16 @@ A `Problem` takes:
 
 `params[name]` and `data[column]` are JAX arrays, so a term uses
 `jax.numpy`. This block makes synthetic plateaus for 40 events at 12
-stations, $\log_{10}\Omega = \log_{10} M_0 - \log_{10} K + g(R) + S$, and
-writes that model term by term. $K$ is the moment of a 1 m s plateau at 1 km,
-from `seismic_moment`:
+stations,
+
+$$\log_{10}\Omega = \log_{10} M_0 - \log_{10}\frac{4\pi\rho\beta^3 R_0}{R_{\theta\phi} F} + g(R) + S,$$
+
+and writes that model term by term. The subtracted factor, the moment
+conversion constant, comes from $M_0 = 4\pi\rho\beta^3 R\,\Omega_0/(R_{\theta\phi} F)$
+at $R = R_0 = 1$ km: $\rho$ and $\beta$ are the density and shear velocity at
+the source, $R$ the distance, $\Omega_0$ the plateau there, $R_{\theta\phi}$
+the average radiation pattern and $F$ the free-surface factor. It is
+`seismic_moment` of a 1 m s plateau at 1 km:
 
 ```python
 import jax.numpy as jnp
@@ -47,7 +56,7 @@ from specmod.inversion import Problem, Term, hard, soft
 from specmod.inversion.terms import codes, interpolated, roughness
 from specmod.magnitude import seismic_moment
 
-log10_k = float(np.log10(seismic_moment([1.0], [1.0]))[0])
+log10_conversion = float(np.log10(seismic_moment([1.0], [1.0]))[0])
 rng = np.random.default_rng(0)
 nodes = [1.0, 5.5, 8.0, 10.0, 13.0, 16.9, 22.0, 28.7, 37.3, 48.6, 63.3,
          82.3, 107.1, 139.4, 181.5, 236.2, 307.4, 400.0]
@@ -66,14 +75,14 @@ event, events = codes(table["event"])
 station, stations = codes(table["station"])
 table["llpsp"] = (
     true_m0[event]
-    - log10_k
+    - log10_conversion
     + np.interp(np.log10(table["rhyp"]), np.log10(nodes), true_g)
     + true_site[station]
     + rng.normal(0.0, 0.1, len(table))
 )
 
 terms = [
-    Term("source", lambda p, d: p["source"][d["event"]] - log10_k),
+    Term("source", lambda p, d: p["source"][d["event"]] - log10_conversion),
     Term("spreading", interpolated("spreading", nodes, "rhyp")),
     Term("site", lambda p, d: p["site"][d["station"]]),
 ]
@@ -281,13 +290,18 @@ print(free_line.solve("huber", NelderMead()).parameters)
 
 `invert_plateau(table, ...)` solves
 
-$$\log_{10}\Omega_{ij} = \log_{10} M_{0,i} - \log_{10} K_i + g(R_{ij}) + S_j$$
+$$\log_{10}\Omega_{ij} = \log_{10} M_{0,i} - \log_{10}\frac{4\pi\rho_i\beta_i^3 R_0}{R_{\theta\phi} F} + g(R_{ij}) + S_j$$
 
 for event moments, $g = \log_{10} G$ at distance nodes and a site term $S_j$
-per station. $K_i$ is the moment constant of
-[How a spectrum is processed, §9](processing.md#9-moment-and-magnitude):
-one value from `MediumConstants`, or each event's own from a layered medium at
-its source depth ([The medium at the source](processing.md#the-medium-at-the-source)).
+per station. The subtracted factor is the moment conversion constant of
+[How a spectrum is processed, §9](processing.md#9-moment-and-magnitude),
+from $M_0 = 4\pi\rho\beta^3 R\,\Omega_0/(R_{\theta\phi} F)$ at $R_0 = 1$ km:
+$\rho_i$ and $\beta_i$ are the density and shear velocity at event $i$'s
+source, $\Omega_0$ the plateau at distance $R$, $R_{\theta\phi}$ the average
+radiation pattern and $F$ the free-surface factor. $\rho$ and $\beta$ are one
+pair from `MediumConstants`, or the density and velocity at each event's
+source depth from a layered medium
+([The medium at the source](processing.md#the-medium-at-the-source)).
 The same code serves a local network and a regional one: distances come from
 the table, nodes follow the distances, and the smoothing range follows the
 data.
@@ -323,8 +337,8 @@ Keyword arguments:
 | `network_column`, `station_aliases` | `"network"`, `None` | the site labels ([Site labels](#site-labels)) |
 | `spreading_by` | `None` | a column; one $g$ per value ([G(R) by phase or region](#gr-by-phase-or-region)) |
 | `site_by_group` | `False` | with `spreading_by`, site terms per group, each summing to zero over its own stations |
-| `group_constants`, `group_medium` | `None` | with `spreading_by`, group → `MediumConstants` or `LayeredMedium` for that group's $K$; other groups take `constants` and `medium` |
-| `constants` | `MediumConstants()` | $K$, and the radiation pattern, free surface and reference distance with `medium` |
+| `group_constants`, `group_medium` | `None` | with `spreading_by`, group → `MediumConstants` or `LayeredMedium` for that group's moment conversion constant; other groups take `constants` and `medium` |
+| `constants` | `MediumConstants()` | density, shear velocity, radiation pattern and free-surface factor of the moment conversion constant; with `medium`, the radiation pattern, free surface and reference distance |
 | `medium`, `depth_column` | `None`, `"depth_km"` | a `LayeredMedium` giving density and velocity at each event's depth; an event without a depth takes `constants` |
 | `terms`, `constraints` | none | added to the built-in ones |
 | `misfit`, `algorithm` | `"least_squares"`, `"direct"` | passed to `solve` ([Misfit and algorithm](#misfit-and-algorithm)), for the L-curve scan too |
@@ -363,8 +377,8 @@ print(result.events.head())
 `result.spreading` has `distance_km`, `log10_g` and `stderr`;
 `result.sites` has `station` (the site label), `correction`, `stderr` and
 `n`; `result.events` has `event`, `log10_m0`, `mw`, `stderr` (of
-$\log_{10} M_0$), `mw_stderr`, `n` and `medium`, where that event's $K$ came
-from. `result.observations` has each row's `residual` and `sigma`.
+$\log_{10} M_0$), `mw_stderr`, `n` and `medium`, where that event's density and
+velocity came from. `result.observations` has each row's `residual` and `sigma`.
 
 Against the truth, for the events not given as known:
 
@@ -717,10 +731,11 @@ group's level is fixed through events observed in another group or known
 Mw within it; a group tied to nothing is reported by the check before the
 solve.
 
-Every group's $K$ comes from `constants` and `medium`, which describe S
-waves (shear velocity, radiation pattern 0.55), unless `group_constants`
-or `group_medium` gives that group its own. With `constants` alone, the
-ratio of a P group's true $K$ to the S one is the same for every event, and
+Every group's moment conversion constant comes from `constants` and
+`medium`, which describe S waves (shear velocity, radiation pattern 0.55),
+unless `group_constants` or `group_medium` gives that group its own. With
+`constants` alone, the ratio of a P group's true constant to the S one is the
+same for every event, and
 goes into that group's level of $g$. With a layered `medium` the ratio
 changes with source depth, which one level cannot take up: give the P group
 its own `group_medium` (P velocities) and `group_constants` (P radiation
@@ -913,6 +928,386 @@ in_cells = flat.lengths(grid, int(np.prod(grid.shape)))
 print(np.allclose(in_cells.sum(axis=1), flat.total_km()))
 ```
 
+## Source, path and site at each frequency
+
+`invert_git(table, ...)` solves, at each frequency $f$ on its own,
+
+$$\log_{10} A_{ij}(f) = \log_{10} E_i(f) + \log_{10} P(R_{ij}, f) + \log_{10} Z_j(f)$$
+
+for the source spectrum $E_i$ of each event, the path $P$ at distance nodes
+(non-parametric, interpolated and smoothed as $g$ is in the [plateau
+inversion](#spreading-and-site-terms-from-plateaus)) and the site response
+$Z_j$ of each station: the generalised inversion of Castro *et al.* (1990),
+in the form of Morasca *et al.* (2025, *Seismol. Res. Lett.* 96, 3866-3879,
+doi:10.1785/0220250042), their eq. 1 with their two constraints.
+
+Two levels are free at each frequency. A constant moved between every
+$E_i$ and $P$ changes no prediction; $P(R_\text{ref}, f) = 1$ fixes it, so
+$E_i$ is the spectrum at the reference distance, with the spreading and
+attenuation up to it. A constant moved between every $E_i$ and $Z_j$ changes
+none either; the site reference fixes it:
+
+| `site_reference` | Holds at each frequency | Puts into the source spectra |
+|---|---|---|
+| `"sum"` (default) | the mean of every site term is 0 | the mean site response, kappa included |
+| a site label, `"NET.STA"` | that station's term is 0 | that station's response |
+| `{label: known, ...}` | the mean over those stations of term minus known response is 0; `known` a number or a function of frequency | nothing, if the known responses are right |
+
+`result.site_reference` records, for each frequency, what held, and the
+`reference_stations` column of `result.frequencies` how many stations it
+averaged over. A reference station the table never has is refused. A sum
+over different stations at different frequencies is warned of: its level
+can step between frequencies where the stations change.
+
+By default $R_\text{ref}$ is the smallest distance node with at least
+`reference_records` (20) records between its two neighbouring nodes at every
+frequency that can be solved, so $P$ is pinned where the data hold it.
+`result.reference_km` is the distance used, and the `reference_records`
+column of `result.frequencies` the count at each frequency. On the synthetic
+networks below it is 9.5 km (local) and 52 km (regional). A number passed as
+`reference_km` is used as given. The source spectra are at $R_\text{ref}$, so
+$M_0$ depends on the spreading assumed up to it ([Moment, magnitude and
+corner frequency](#moment-magnitude-and-corner-frequency)).
+
+`table` holds one row per record and frequency:
+
+| Column | Contents | Keyword |
+|---|---|---|
+| `event` | event label | `event_column` |
+| `network`, `station` or `id` | the site label `NET.STA` ([Site labels](#site-labels)) | `network_column`, `station_column` |
+| `rhyp` | distance, km | `distance_column` |
+| `frequency` | Hz; the rows at one frequency are that frequency's problem | `frequency_column` |
+| `log10_amplitude` | $\log_{10}$ spectral amplitude | `amplitude_column` |
+| a sigma column | optional, as for plateaus ([Plateau errors](#plateau-errors)) | `sigma_column` |
+| `depth_km` | optional: source depth, km, kept as `result.depths` for `fit_sources(medium=)` | `depth_column` |
+
+Records that fail a signal-to-noise test at a frequency are simply absent
+from it, so each frequency has its own records. Before solving a frequency,
+`invert_git` checks that it has `min_records` (10), that its events and
+stations form one connected group, and that the constraints fix every level
+([What the data determine](#what-the-data-determine)); a frequency that
+fails gets a `status` saying why and no values.
+
+Keyword arguments beyond the plateau inversion's:
+
+| Argument | Default | Sets |
+|---|---|---|
+| `frequencies` | all in the table | the frequencies to solve; each must be in the table |
+| `reference_km` | the rule above | where $P = 1$; a number overrides the rule |
+| `reference_records` | 20 | records between the neighbouring nodes that the rule needs at every frequency |
+| `site_reference` | `"sum"` | the site level, above |
+| `smoothing` | `"auto"` | the smoothing factor; `"auto"` picks it from an L-curve at `smoothing_frequency` (by default the frequency with the most records) and holds it at every frequency, which the default integral form makes the same smoothness at each |
+| `min_records` | 10 | fewer records than this at a frequency: not solved |
+| `field_lengths`, `field_prior` | `None` | a field along the paths, below |
+
+### An example
+
+`synthetic.local_spectra(seed)` and `synthetic.regional_spectra(seed)` give
+the networks of [Synthetic networks](#synthetic-networks) as spectra, with
+known source spectra (Brune, $f_c = 0.4906\,\beta\,(\Delta\sigma/M_0)^{1/3}$
+in SI units, a 3 MPa stress drop scattered by 0.2 in $\log_{10}$), $G(R)$, $Q(f) = Q_0 f^\eta$ and site responses (a level, a
+slope per decade and a kappa between 0.01 and 0.04 s), noise 0.1, and
+records dropped at a frequency where the signal is within a factor 3 of the
+noise. Three rock stations in each (flat, kappa 0.005 s) have known
+responses.
+
+| Case | Frequencies | $Q(f)$ | Known responses |
+|---|---|---|---|
+| `local_spectra` | 14, 0.5 to 25 Hz | $100 f^{0.7}$ | LA.S01 to LA.S03 |
+| `regional_spectra` | 12, 0.2 to 10 Hz | $300 f^{0.5}$ | RA.S01 to RA.S03 |
+
+```python
+from specmod.inversion.git import fit_attenuation, fit_sources, invert_git
+from specmod.inversion.synthetic import local_spectra
+
+spectra = local_spectra(0)
+git = invert_git(spectra.table, site_reference=spectra.reference_sites())
+print(git.frequencies[["frequency", "records", "events", "stations", "status", "misfit"]].round(3))
+print(git.site_reference[spectra.frequencies[0]])
+print(git.source_spectrum("ev000").round(3).head())
+print(git.site_response("LB.S04").round(3).head())
+```
+
+`git.sources` has `event`, `frequency`, `log10_e` and `stderr`; `git.paths`
+has `frequency`, `distance_km`, `log10_p`, `stderr` and `covered` (the node
+lies within that frequency's distances); `git.sites` has `station`,
+`frequency`, `log10_z` and `stderr`.
+
+### Moment, magnitude and corner frequency
+
+`fit_sources(result, ...)` fits
+$\log_{10} E_i(f) = \log_{10}\Omega_i + n \log_{10}(2\pi f) - \log_{10}(1 + (f/f_c)^\gamma) + c(f)$
+to every event's source spectrum, weighted by its standard errors: `motion`
+sets $n$ (0 for displacement) and `gamma` is 2. $M_0$ is
+`seismic_moment(Omega, reference_km)` with `constants` and `spreading`
+(default $1/R$), since the source spectrum is at the reference distance.
+With `medium=` (a `LayeredMedium`), each event's constants are the medium's
+at its source depth, from `depths` (by default `result.depths`), the other
+fields from `constants`, as [`invert_plateau`](#spreading-and-site-terms-from-plateaus)
+takes them; an event without a depth keeps `constants`, and the table's
+`medium` column says which each event used. The same density and velocity
+turn every moment into a level and back: `m0`, the known-Mw offset and
+`fixed_mw`.
+`attenuation` (from `fit_attenuation`, below) first removes the anelastic
+decay over the reference distance, which otherwise acts as a small kappa.
+
+Each event's corner is found on a grid from a third of its lowest frequency
+to three times its highest, the level solved exactly at each corner, so no
+step can diverge; the resolved events are then refined together by
+`solve(misfit, algorithm)` for their standard errors. `fc_lower` and
+`fc_upper` bound the corners whose fit is within `fc_interval` (4, about two
+standard errors) in $\chi^2$ of the best:
+
+| `fc_status` | That range | `fc` | `mw` |
+|---|---|---|---|
+| `"resolved"` | closes inside the grid | fitted, with `fc_stderr` | fitted |
+| `"above band"` | stays open upward | `nan`; `fc_lower` is a lower limit | fitted |
+| `"below band"` | stays open downward | `nan`; `fc_upper` is an upper limit | `nan`: only $\Omega f_c^2$ is fixed |
+| `"unresolved"` | open both ways | `nan` | `nan` |
+
+`fit.table` has `event`, `log10_omega`, `m0`, `mw` with `mw_stderr`,
+`mw_fixed`, `medium`, `fc` with `fc_stderr`, `fc_lower`, `fc_upper`, `fc_status`,
+`frequencies` (the number fitted) and `misfit`.
+
+`frequency_range` limits the frequencies each event is fitted over: one
+`(low, high)` for every event, a mapping from event to its own range, or a
+function from Mw to a range, for a band chosen by magnitude as in Morasca
+*et al.* (2025). The function gets each event's Mw from `fixed_mw`, then
+`known_mw`, then a first fit over every frequency.
+
+$c(f)$ (`correction`) is one value per frequency, shared by every event and
+zero at the lowest: what reaches every source spectrum alike, such as the
+mean site response under a sum reference, or a path error near the
+reference distance. It is on by default after `site_reference="sum"` and off
+otherwise; `fit.correction` has `frequency`, `c` and `stderr`. It assumes
+every event falls off with the same `gamma`, and the data fix it only
+through events of different corners: it is refused with fewer than
+`min_events` (3) resolved corners, or corners spanning less than
+`min_corner_range` (0.3) in $\log_{10}$.
+
+```python
+import numpy as np
+
+attenuation = fit_attenuation(git, velocity_km_s=spectra.velocity_km_s, hinges_km=[40.0, 70.0])
+sources = fit_sources(
+    git,
+    spreading=lambda r: 10 ** spectra.log10_g(np.asarray(r)),
+    known_mw=spectra.known_mw,
+    attenuation=attenuation,
+)
+print(sources.table["fc_status"].value_counts())
+both = sources.table.merge(spectra.events, on="event", suffixes=("", "_true"))
+mw_error = both["mw"] - both["mw_true"]
+fc_error = np.log10(both["fc"] / both["fc_true"])
+print(f"Mw error {mw_error.mean():+.3f} mean, {np.sqrt(np.mean(mw_error**2)):.3f} rms")
+print(f"log10 fc error {fc_error.mean():+.3f} mean, {np.sqrt(np.mean(fc_error**2)):.3f} rms")
+print(f"known Mw offset {sources.offset:+.3f} in log10 M0, over {sources.known} events")
+```
+
+`known_mw` compares the fitted $\log_{10} M_0$ of the events of known
+magnitude with theirs, over those whose plateau lies in the band: a corner,
+or its lower limit, at least twice the event's lowest fitted frequency.
+`sources.offset` is the mean of known minus fitted, `offset_spread` its
+scatter, `sources.known` the number of events used, and `mw_calibrated` is
+every Mw shifted by the offset.
+The known moment ties only the long-period level: it holds below the known
+events' corner frequencies, where their spectra are flat. It cannot correct
+the site reference at higher frequencies, and every `fc` stays as fitted.
+
+On the two cases (seed 0), with the rock stations' known responses as the
+reference, the reference-distance decay removed and no correction:
+
+| | local | regional |
+|---|---|---|
+| reference distance | 9.5 km | 52 km |
+| path, rms | 0.024 | 0.063 |
+| site, rms | 0.015 | 0.031 |
+| Mw error, mean and rms | +0.007, 0.011 | -0.014, 0.015 |
+| Mw after the known-Mw offset, mean | +0.003 | +0.002 |
+| $\log_{10} f_c$ error, mean and rms | -0.007, 0.026 | +0.004, 0.009 |
+| error over standard error, Mw and $f_c$ | 0.79, 0.80 | 1.26, 0.93 |
+
+On seeds 0 to 2, the mean corner error of these fits is -0.007 to +0.045
+(local) and +0.002 to +0.016 (regional); with `correction=True`, -0.008 to
++0.010 and +0.001 to +0.005.
+
+The spreading up to the reference distance sets the moment. With the
+default $1/R$ in place of the true $G(R)$: on the local case $G$ falls as
+$R^{-1.1}$ to 40 km, so at 9.5 km Mw comes out 0.058 low before the known-Mw
+offset and +0.003 after it (seed 0, rms 0.008); on the regional case $G$ is
+$1/R$ to 100 km, so $1/R$ is exact at 52 km, and Mw is -0.014 before the
+offset and +0.002 after it. Where the spreading to the reference distance is
+not known, use Mw after the offset.
+
+### The site reference and the corner frequency
+
+With `site_reference="sum"`, the mean site response goes into every source
+spectrum. Its kappa, and the anelastic decay over the reference distance
+when `attenuation` is not given, steepen the spectra at high frequency;
+without the correction the corner frequencies come out low, and with it they
+come back:
+
+```python
+summed = invert_git(spectra.table, site_reference="sum", smoothing=git.smoothing)
+for shared in (False, True):
+    summed_fit = fit_sources(
+        summed,
+        spreading=lambda r: 10 ** spectra.log10_g(np.asarray(r)),
+        known_mw=spectra.known_mw,
+        correction=shared,
+    )
+    both = summed_fit.table.merge(spectra.events, on="event", suffixes=("", "_true"))
+    error = np.log10(both["fc"] / both["fc_true"])
+    print(f"correction={shared}: log10 fc error {error.mean():+.3f} mean, {np.sqrt(np.mean(error**2)):.3f} rms")
+print(summed_fit.correction.round(3).tail(3))
+```
+
+| Case (sum reference) | $\log_{10} f_c$, no correction | with correction | Mw with correction, before and after the known-Mw offset |
+|---|---|---|---|
+| local, seeds 0, 1, 2 | -0.39, -0.39, -0.37 | +0.003, -0.008, +0.003 | -0.024 to -0.059; -0.004 to +0.004 |
+| regional, seeds 0, 1, 2 | -0.19, -0.20, -0.19 | +0.002, +0.001, +0.005 | -0.021 to -0.048; -0.002 to +0.002 |
+
+The local sites average a kappa of 0.024 s, which with the decay over 9.5 km
+is what $c(f)$ takes up: it falls to -0.86 at 25 Hz. With the correction, Mw comes out low
+before the known-Mw offset, because the correction and the levels share the
+long-period end; check Mw after the offset.
+
+The correction assumes one falloff for every event. With source spectra
+falling as $f^{-1.7}$ or $f^{-2.5}$ and $\gamma = 2$ fitted (seed 0, sum
+reference, correction on):
+
+| True falloff | local $\log_{10} f_c$, mean and rms | regional $\log_{10} f_c$, mean and rms | Mw after the offset, rms |
+|---|---|---|---|
+| 1.7 | -0.061, 0.099 | -0.013, 0.073 | 0.012 (local), 0.014 (regional) |
+| 2.5 | +0.023, 0.095 | +0.026, 0.156 | 0.015 (local), 0.038 (regional) |
+
+```python
+steep = local_spectra(0, falloff=2.5)
+steep_fit = fit_sources(
+    invert_git(steep.table, site_reference="sum", smoothing=git.smoothing),
+    spreading=lambda r: 10 ** steep.log10_g(np.asarray(r)),
+)
+both = steep_fit.table.merge(steep.events, on="event", suffixes=("", "_true"))
+error = np.log10(both["fc"] / both["fc_true"])
+print(f"true falloff 2.5, gamma 2: {error.mean():+.3f} mean, {np.sqrt(np.mean(error**2)):.3f} rms")
+```
+
+### Source depth and the medium
+
+The moment conversion constant, $4\pi\rho\beta^3 R_0/(R_{\theta\phi} F)$,
+changes with the density $\rho$ and shear velocity $\beta$ at the source. On
+the local network with the density and velocity at each event's source depth
+from a layered medium (shear velocity 2.8, 3.4 and 3.8 km/s and density
+2,500, 2,700 and 2,850 kg/m³ in layers from 0, 5 and 10 km; 40 events up to
+Mw 5.8, seed 0), the default `MediumConstants` (2,700 kg/m³, 3.5 km/s) move
+each Mw by $\tfrac23\log_{10}(\rho_0\beta_0^3/\rho\beta^3)$, with $\rho_0$ and
+$\beta_0$ the defaults and $\rho$, $\beta$ at the source: -0.087 to +0.216
+here. The known-Mw offset takes out only the mean: over the events with their
+plateau in the band, Mw after the offset is 0.105 rms with the defaults and
+0.021 with the medium. With Mw fixed for the events whose corner is below the
+band, their corners come back within 0.017 in $\log_{10}$ with the medium and
+-0.031 to +0.213 off with the defaults.
+
+```python
+from specmod.magnitude import LayeredMedium
+
+layers = LayeredMedium(
+    tops_km=(0.0, 5.0, 10.0, 20.0),
+    velocity=(2800.0, 3400.0, 3800.0, 4000.0),
+    density=(2500.0, 2700.0, 2850.0, 2900.0),
+    name="layers",
+)
+deep = local_spectra(0, n_events=40, mw=(1.5, 5.8), medium=layers)
+deep_git = invert_git(deep.table, site_reference=deep.reference_sites())
+deep_attenuation = fit_attenuation(deep_git, velocity_km_s=deep.velocity_km_s, hinges_km=[40.0, 70.0])
+for kw in ({"medium": layers}, {}):
+    deep_fit = fit_sources(
+        deep_git,
+        spreading=lambda r: 10 ** deep.log10_g(np.asarray(r)),
+        known_mw=deep.known_mw,
+        attenuation=deep_attenuation,
+        **kw,
+    )
+    both = deep_fit.table.merge(deep.events, on="event", suffixes=("", "_true"))
+    in_band = both[both["fc_true"] >= 2 * deep.frequencies.min()]
+    error = in_band["mw_calibrated"] - in_band["mw_true"]
+    print(f"{deep_fit.table['medium'].iloc[0]}: Mw after the offset {np.sqrt(np.mean(error**2)):.3f} rms")
+```
+
+### Large events: fixed magnitude
+
+Above the magnitude whose corner lies below the band, the spectra show only
+the falloff, which fixes $\Omega f_c^2$ and neither value alone.
+`fixed_mw={event: Mw, ...}` holds those events' moments and fits their
+corners alone. The fitted levels differ from the true moments by the offset
+that `known_mw` measures, so the fixed moment is put on that level, with the
+offset from the known events whose plateau lies in the band; `fixed_mw`
+without such events is refused. `mw_fixed` marks the fixed events, and their
+`mw_calibrated` is the Mw given.
+
+```python
+from specmod.inversion.synthetic import regional_spectra
+
+large = regional_spectra(0, n_events=40, mw=(3.0, 6.8))
+large_git = invert_git(large.table, site_reference=large.reference_sites())
+below = large.events[large.events["fc"] < large.frequencies.min()]
+held = fit_sources(
+    large_git,
+    known_mw=large.known_mw,
+    fixed_mw=dict(zip(below["event"], below["mw"], strict=True)),
+    attenuation=fit_attenuation(large_git, velocity_km_s=large.velocity_km_s, hinges_km=[100.0]),
+)
+both = held.table.merge(large.events, on="event", suffixes=("", "_true"))
+print(both[both["mw_fixed"]][["event", "mw_calibrated", "fc", "fc_true", "fc_status"]].round(3))
+print(f"offset {held.offset:+.3f} in log10 M0, from {held.known} of {len(large.known_mw)} known events")
+```
+
+With the events whose corner is below the band fixed at their true Mw (40
+events up to Mw 5.8 local and 6.8 regional, seeds 0 and 1 of each), their
+corners come back within 0.011 in $\log_{10}$ and every one is resolved. The
+offset is not small under a sum reference (+0.06 to +0.10 in $\log_{10} M_0$
+with 60 and 80 events, seed 0): with it ignored, the fixed events' corners
+come out 0.03 (regional) and 0.05 (local) low, half the level error, since
+$\Omega f_c^2$ is what the falloff fixes.
+
+### Attenuation
+
+`fit_attenuation(result, velocity_km_s=, hinges_km=)` fits
+$\log_{10} P(R, f) = \log_{10} G(R) - \pi f (R - R_\text{ref}) \log_{10} e / (Q(f)\beta)$
+to the path terms: $G$ as power laws joined at `hinges_km`, one at the
+reference distance, and one $1/Q$ per frequency. A free $G$ at every node
+would trade off exactly with a $Q$ proportional to frequency, since both
+are linear in distance, so $G$ takes few slopes. `attenuation.quality` has
+`frequency`, `inverse_q`, `stderr` and `q`; `attenuation.slopes` each
+segment's slope; `attenuation.spreading` $\log_{10} G$ at the nodes. The
+path values at one frequency are correlated through the smoothing, which
+the weights ignore, so these standard errors are approximate.
+
+```python
+print(attenuation.slopes.round(3))
+print(attenuation.quality.assign(true=spectra.quality(attenuation.quality["frequency"])).round(1))
+```
+
+On the regional case (7 to 1,600 km), $Q$ comes back 9 to 19% high at
+1 Hz and above, and up to 1.6 times too high below, where $G$ and $Q$
+trade off over these distances. On the local case (5 to 115 km) it comes
+back 0.70 to 0.94 of the truth.
+
+### A field along the paths
+
+`field_lengths`, one row per table row and one column per cell (from
+[`geodesic_paths`](#long-paths) or `path_lengths`), adds $L\,q(f)$ to each
+record, $q$ one value per cell at each frequency in $\log_{10}$ amplitude per
+km: a 2D or 3D perturbation of the path. Its mean, weighted by the path
+length in each cell, is held at zero, so the node path $P$ keeps the
+average. `field_prior` is a damping sigma, or a function of the block name
+returning a constraint, such as `lambda b: soft("prior", covariance_prior(b,
+centres, covariance), 1.0)` ([Fields along ray paths](#fields-along-ray-paths)).
+`result.field` has `frequency`, `cell`, `value` and `stderr`. On the
+regional case with a 2 by 2 checkerboard of strength $2\times10^{-4} f^{0.5}$
+per km, the pattern came back with correlation 0.96, 0.99 and 1.00 at
+0.58, 2.4 and 7 Hz (`tests/test_inversion_git.py`).
+
 ## Worked example: Magna's published G(R) and station corrections
 
 Plateaus generated from the Magna paper's $G(R)$ (Table S3,
@@ -943,7 +1338,7 @@ for i in range(250):
         rows.append({"event": f"ev{i:03d}", "station": codes_s[j], "rhyp": r, "j": j, "i": i})
 synthetic = pd.DataFrame(rows)
 synthetic["llpsp"] = (
-    1.5 * mw_true[synthetic["i"]] + 9.1 - log10_k
+    1.5 * mw_true[synthetic["i"]] + 9.1 - log10_conversion
     + np.interp(np.log10(synthetic["rhyp"]), np.log10(magna_nodes), published_g["G(Rn)"])
     + site[synthetic["j"]]
     + rng.normal(0.0, 0.2, len(synthetic))

@@ -7,7 +7,7 @@ The usage guide is [Inverting for spreading and site terms](../inversion.md).
 |---|---|---|
 | Framework | any sum of terms, under hard and soft constraints | built |
 | Plateau inversion (G8 of [the Magna reproduction](magna-reproduction.md)) | $\log_{10} M_0$ per event, $\log_{10} G$ at distance nodes, $S_j$ per station, from long-period plateaus | built |
-| Generalised inversion (GIT) | source, attenuation and site terms at each of many frequencies | planned |
+| Generalised inversion (GIT) | source, attenuation and site terms at each of many frequencies | built |
 | 2D and 3D path terms | a field on cells along each path, kriged to any grid | built |
 
 ## Framework
@@ -37,7 +37,13 @@ solves). `smoothing="auto"` solves once per factor and once more, 26 times by de
 
 ## Plateau inversion
 
-$$\log_{10}\Omega_{ij} = \log_{10} M_{0,i} - \log_{10} K_i + g(R_{ij}) + S_j$$
+$$\log_{10}\Omega_{ij} = \log_{10} M_{0,i} - \log_{10}\frac{4\pi\rho_i\beta_i^3 R_0}{R_{\theta\phi} F} + g(R_{ij}) + S_j$$
+
+with $R_0 = 1$ km, from $M_0 = 4\pi\rho\beta^3 R\,\Omega_0/(R_{\theta\phi} F)$:
+$\rho_i$ and $\beta_i$ the density and shear velocity at event $i$'s source,
+$R$ the distance, $\Omega_0$ the plateau, $R_{\theta\phi}$ the average
+radiation pattern and $F$ the free-surface factor. The subtracted factor is
+the moment conversion constant.
 
 | Choice | Built as | Settled by |
 |---|---|---|
@@ -52,8 +58,8 @@ $$\log_{10}\Omega_{ij} = \log_{10} M_{0,i} - \log_{10} K_i + g(R_{ij}) + S_j$$
 | Smoothing form | `"integral"` (default): penalty $\lambda^2 W \int (g'')^2 dx$, $W = \sum 1/\sigma^2$, midpoint rule over the nodes, for `"curvature"` and `"differences"`. `"rows"`: the factor multiplies the rows, penalty $\alpha^2\lvert Rg\rvert^2$, `lininvbox`'s convention (479 for Yellowstone's 21.886), for raw factors. The L-curve's roughness is the penalty's own norm at factor 1 | the Yellowstone form reproduces the published model to 5e-11; the form $\alpha\lvert Dg\rvert^2$ with the same 21.886 moves the distance correction by up to 0.115. James: the integral form by default, the raw factor kept. Magna's 1.35 scales to about 11 on Yellowstone's nodes and data ($\sqrt{N}\,h^{-1.5}$, median spacings 0.114 and 0.026); how the Magna code applied its 1.35 is not known |
 | Plateau sigma | `sigma_column` (none by default): each plateau's reported error as its sigma, with `sigma_floor` added in quadrature. All missing (Powell): a warning and equal weights. Some missing: refused, or `missing_sigma` = `"median"`, `"drop"` or `"equal"` | James: equal weights by default, no floor. The reported error alone makes Mw worse (measured below) |
 | Site labels | `NET.STA`, from `network` and `station` or from `id`; `station_aliases` merges labels on purpose; `station_moments` looks up `NET.STA` first, then the station code | review of PR #74: codes alone merged two regional stations |
-| $g$ by group | `spreading_by`: one $g$ block per value (phase, region), own nodes and smoothing rows, source terms shared; a group tied to nothing is reported. `site_by_group`: site terms per group, each summing to zero over its own stations. `group_constants`, `group_medium`: a group's own $K$; otherwise every group's $K$ is the S-wave one, which a layered medium makes depth-dependent relative to P | review of PR #74, as an option. James: separate site terms per group as an option, off by default |
-| $K$ | per event from a `LayeredMedium` at the source depth; `MediumConstants` otherwise, and for an event without a depth | James |
+| $g$ by group | `spreading_by`: one $g$ block per value (phase, region), own nodes and smoothing rows, source terms shared; a group tied to nothing is reported. `site_by_group`: site terms per group, each summing to zero over its own stations. `group_constants`, `group_medium`: a group's own moment conversion constant; otherwise every group's is the S-wave one, which a layered medium makes depth-dependent relative to P | review of PR #74, as an option. James: separate site terms per group as an option, off by default |
+| Moment conversion constant | density and velocity at each event's source depth from a `LayeredMedium`; `MediumConstants` otherwise, and for an event without a depth | James |
 | Constraints | events of known Mw tied through $\log_{10} M_0 = 1.5 M_w + 9.1$; $\sum S_j = 0$. Either exact or within a stated uncertainty | the Magna notes |
 
 Checked two ways:
@@ -176,24 +182,71 @@ two misfits agree on clean data (0.031–0.053 against 0.032–0.056) and Huber
 wins every draw with 5% bad data (0.035–0.078 against 0.127–0.177). A
 robust misfit needs its own smoothing pick.
 
-## Generalised inversion (planned)
-
-Observations are spectral amplitudes $\log_{10} A_{ij}(f_k)$ at discrete
-frequencies:
+## Generalised inversion
 
 $$\log_{10} A_{ij}(f) = \log_{10} E_i(f) + \log_{10} P(R_{ij}, f) + \log_{10} Z_j(f)$$
 
-- One problem per frequency, the same terms and constraints at each, batched
-  with `jax.vmap` or solved as one block-diagonal system.
-- Path: non-parametric, nodes in distance as in the plateau inversion, with
-  $P = 1$ at a reference distance; or parametric, $G(R)\,e^{-\pi f R/(Q(f)\beta)}$.
-- Site: a reference station or the average of a reference set fixed to 1
-  (or to a known amplification), hard or soft.
-- Source: free per event and frequency, or constrained to an $\omega^2$ model
-  with the known moments, soft.
-- Method from Morasca *et al.* (2025), doi:10.1785/0220250042, from the
-  published equations. Their GITpy is GPL v3 or later and SpecMod is MIT, so
-  none of its code is read into or ported to SpecMod.
+Method from Castro *et al.* (1990) and Morasca *et al.* (2025, *Seismol.
+Res. Lett.* 96, 3866-3879, doi:10.1785/0220250042), from the published form:
+their eq. 1, both constraints, eq. 2 without kappa and eqs. 13 and 14 with
+$k_r = 0$ checked against the code. Their eq. 4 as printed gives $f_c$ 100
+times too high with $M_0$ in N m and 3 MPa; SpecMod uses
+$f_c = 0.4906\,\beta\,(\Delta\sigma/M_0)^{1/3}$ in SI units. Their GITpy is GPL v3 or
+later and SpecMod is MIT, so none of its code is read into or ported to
+SpecMod.
+
+| Choice | Built as | Settled by |
+|---|---|---|
+| Problems | one per frequency, each with the records that frequency has; nodes shared by every frequency | the request: records differ by frequency after the signal-to-noise check |
+| Path | non-parametric: values at distance nodes, interpolated as in the plateau inversion, smoothed with the plateau defaults (curvature, integral form), one factor picked by L-curve at the frequency with most records and held at every frequency | reuse of the plateau inversion |
+| Source against path | hard: $P(R_\text{ref}, f) = 1$; by default $R_\text{ref}$ is the smallest node with at least 20 records between its neighbouring nodes at every solved frequency, reported with the count per frequency; a number overrides it | the request, after Morasca *et al.* (2025), who pin it at 10 km, the smallest distance with good data |
+| Source against site | hard: the mean of every site term is 0 (default), one station's term is 0, or the mean over named stations of term minus known response is 0; the choice is reported per frequency | suggested on request, built |
+| Checks | per frequency: enough records, one connected group of events and stations, every level fixed; a frequency that fails is reported with no values | suggested on request, built |
+| Source model | `fit_sources`: $\log_{10}\Omega + n \log_{10}(2\pi f) - \log_{10}(1 + (f/f_c)^\gamma) + c(f)$ per event, weighted by the inversion's standard errors; $M_0$ from $\Omega$ at the reference distance. Corners on a grid first (the level exact at each), then the resolved events refined together for their errors. A corner whose $\Delta\chi^2 = 4$ range stays open at the grid's end is reported as above or below the band, with a limit and no value | the request: Mw and fc. The grid replaced undamped Gauss-Newton steps, which failed on small events with corners above the band (review of #76) |
+| Shared correction | $c(f)$, one value per frequency for every event, zero at the lowest; on by default after a sum reference, off otherwise; refused with fewer than 3 resolved corners or corners spanning under 0.3 in $\log_{10}$ | suggested on review of #76, built. With known references and the reference distance at the first well-sampled node, the shared corner error is -0.007 to +0.045 (local) and +0.002 to +0.016 (regional) without it, -0.008 to +0.010 and +0.001 to +0.005 with it; whether to turn it on there by default is open |
+| Known Mw | the mean of known minus fitted $\log_{10} M_0$ over the known events whose plateau lies in the band (corner, or its lower limit, at least twice the lowest fitted frequency), reported and applied as `mw_calibrated`; it ties only the long-period level. Morasca *et al.* (2025) apply known Mw the same way, as one average offset after the inversion | suggested on request, built. With the correction, Mw before the offset sits 0.021 to 0.059 low on the synthetics, and within 0.004 after it |
+| Fixed Mw | `fixed_mw`: the event's level held at its moment shifted by the known-Mw offset, its corner the only free value; refused without known events whose plateau is in the band | the request, after Morasca *et al.* (2025), who fix Mw above 5.5 where $f_c$ is below the band. The offset matters: ignored under a sum reference, the fixed events' corners come out 0.03 to 0.05 low |
+| Fit band | `frequency_range`: one range, a range per event, or a function of Mw | the request, after Morasca *et al.* (2025) |
+| Moment conversion constant | `fit_sources(medium=)`: density and velocity at each event's source depth (kept by `invert_git` from the table), `MediumConstants` without a medium or a depth, the choice reported per event; used for `m0`, the known-Mw offset and `fixed_mw` | James, on the plateau version: "If we have a velocity/density model then source depth variation makes sense. If not, then constant." |
+| Reference checks | a reference station the table never has is refused; a sum over different stations at different frequencies is warned of, with the count per frequency | review of #76 |
+| Attenuation | `fit_attenuation`: $G(R)$ as power laws joined at given hinges, one $1/Q$ per frequency; a free $G$ per node trades off exactly with $Q \propto f$ | suggested on request (parametric paths), built as a second step |
+| 2D/3D | `field_lengths`: a field on cells added along each path, its path-weighted mean held at zero, with a damping or covariance prior | the request |
+| Solve | least squares, direct, by default; misfit and algorithm passed through | the request |
+
+Measured on the synthetic networks (seed 0), rock stations' known responses
+as the reference, reference distance 9.5 km (local) and 52 km (regional),
+reference-distance decay removed, no correction: path rms 0.024 and 0.063;
+site rms 0.015 and 0.031; Mw error +0.007 and -0.014 on average, 0.011 and
+0.015 rms, +0.003 and +0.002 after the known-Mw offset; $\log_{10} f_c$
+error -0.007 and +0.004 on average, 0.026 and 0.009 rms; errors over
+standard errors spread by 0.79 to 1.26. $Q$ comes back 9 to 19% high at
+1 Hz and above on the regional case and 0.70 to 0.94 of the truth on the
+local one. With $1/R$ for the spreading to the reference distance, Mw is
+0.058 low on the local case ($G \propto R^{-1.1}$ there) and +0.003 after
+the offset.
+
+With the sites summing to zero (seeds 0 to 2), the corners come out 0.37 to
+0.39 low in $\log_{10}$ (local) and 0.19 to 0.20 low (regional) without the
+correction, and within 0.008 with it. With a true falloff of 1.7 or 2.5 and
+$\gamma = 2$ fitted, the mean corner error stays within 0.061 and the rms
+reaches 0.156.
+
+Events with $f_c$ below the band (40 events up to Mw 5.8 local and 6.8
+regional, seeds 0 and 1): with their Mw fixed, their corners come back
+within 0.011 in $\log_{10}$.
+
+With density and velocity from a layered medium at each event's source
+depth (local network, 40 events, seed 0), the default `MediumConstants`
+leave Mw after the offset 0.105 rms over the events with their plateau in
+the band, against 0.021 with the medium.
+
+Constrained steps are solved in the hard constraints' null space. Solved
+through the normal matrix, a constraint beside data rows of order $10^3$
+(path lengths in km) was left at $10^{-4}$; in the null space it holds to
+rounding. The plateau inversion's published numbers and the Yellowstone
+reproduction are unchanged by it.
+
+Next: the comparison with GITpy, then Snoke's method.
 
 ## 2D and 3D path terms
 
@@ -201,7 +254,7 @@ $$\log_{10} A_{ij}(f) = \log_{10} E_i(f) + \log_{10} P(R_{ij}, f) + \log_{10} Z_
 |---|---|
 | Cells | any layout from `specmod.inversion.cells`: `RegularGrid`, `VoronoiCells` (even or random), or the modeller's own, in 2D or 3D |
 | Coordinates | east, north and depth in km from a `Projection` (azimuthal equidistant centred on the data by default); a straight path in it stands for the source-station geodesic, within 0.01 km in length over the Yellowstone paths; `field_table` converts a field back to longitude and latitude with the CRS |
-| Long paths | `geodesic_paths`: pieces along the WGS84 geodesic, projected, with true lengths; in 3D the straight chord through the Earth (default) or the geodesic with depth linear along it (`through="surface"`). A straight line in the centred projection strays from the projected geodesic by up to 0.17 km within 400 km of the centre, 2.9 km within 1,000 km and 23.6 km within 2,000 km (400 random pairs about two centres; James measured 0.2, 3 and 24). The Yellowstone study keeps straight lines: its paths are within 400 km. Added on review of PR #74. James: chord by default; `"surface"` for Lg |
+| Long paths | `geodesic_paths`: pieces along the WGS84 geodesic, projected, with true lengths; in 3D the straight chord through the Earth (default) or the geodesic with depth linear along it (`through="surface"`). A straight line in the centred projection strays from the projected geodesic by up to 0.17 km within 400 km of the centre, 2.9 km within 1,000 km and 23.6 km within 2,000 km (400 random pairs about two centres). The Yellowstone study keeps straight lines: its paths are within 400 km. Added on review of PR #74. James: chord by default; `"surface"` for Lg |
 | Path term | `path_lengths` gives each straight path's length in each cell (pieces no longer than `step`, each in the cell of its midpoint); `path_integral` is $L q$ |
 | Continuous field | `krige`: ordinary or simple kriging of cell values to any points, with each value's variance added to the diagonal; resampling to another grid is kriging to its centres |
 | Several layouts | `mean_field`: the mean of layouts' solutions, each kriged to common points |
@@ -241,4 +294,4 @@ slightly worse in seed 1 (0.25 against 0.24).
 
 Not built: curved rays.
 
-Snoke's integral method is out of scope for now.
+Snoke's integral method comes after the GITpy comparison.
