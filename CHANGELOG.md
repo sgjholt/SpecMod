@@ -9,6 +9,74 @@ release could have this problem — every later one has a real predecessor tag �
 so leave subsequent headings as generated. release-please only prepends to this
 file, so this edit survives. -->
 
+## [0.9.0](https://github.com/sgjholt/SpecMod/compare/v0.8.1...v0.9.0) (2027-01-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **config:** a configuration that sets a setting in sections.UNREAD to a non-default value no longer loads, and one that set assert_bandwidths or a [windows] value now changes the result. docs/upgrading.md lists both.
+
+### Features
+
+* **acquire:** fetch a whole catalogue, with each hypocentre taken from the catalogue ([8a2a617](https://github.com/sgjholt/SpecMod/commit/8a2a61771f4c9a1f217ef5ab8223c4bd122c1e26))
+* **config:** apply the three-band SNR gate, read [windows], and refuse settings nothing reads ([11dee2f](https://github.com/sgjholt/SpecMod/commit/11dee2f88e64baf3e1209da3ecf827225c6b1866))
+* **config:** choose how the band gate measures SNR, and time arrivals over their own distance ([1114a98](https://github.com/sgjholt/SpecMod/commit/1114a98f59d61812eff0a89191a7cb52702c5e8b))
+* **inversion:** bootstrap error bars, node diagnostics and an ML anchor ([513fc16](https://github.com/sgjholt/SpecMod/commit/513fc166ad5fcd4ce0606ab5e5b533c01c092fb7))
+* **inversion:** choose the misfit and the algorithm separately ([0ef7fad](https://github.com/sgjholt/SpecMod/commit/0ef7faddbf5f62fe180074db81849a350fd816ee))
+* **inversion:** curvature and integral smoothing by default; site terms per group ([3510702](https://github.com/sgjholt/SpecMod/commit/3510702a33984a5b9b2ff6c6479f918ad97453d0))
+* **inversion:** fields along ray paths, kriging and a matrix-free solve ([928caa4](https://github.com/sgjholt/SpecMod/commit/928caa430a82ae95d5dfa2ef3a130f53a749eeb2))
+* **inversion:** fixed Mw, reference-distance rule and per-event fit band ([e048382](https://github.com/sgjholt/SpecMod/commit/e048382c1a97c83000b3a4281eeb0c556cd65752))
+* **inversion:** generalised inversion for source, path and site spectra ([bb99faf](https://github.com/sgjholt/SpecMod/commit/bb99faf09f284605af26abb71c154469a5740f62))
+* **inversion:** geodesic ray paths, and the local and regional plateau work ([9855c69](https://github.com/sgjholt/SpecMod/commit/9855c6982d5cdc51f3215e4e51ed77c83e20340c))
+* **inversion:** integral smoothing, and the penalty stated exactly ([0a96120](https://github.com/sgjholt/SpecMod/commit/0a96120926e0038bf663bf79f0fe2729d0b5af1d))
+* **inversion:** keep a limited number of events per cell ([d235e3a](https://github.com/sgjholt/SpecMod/commit/d235e3aa40e6e570de9bce9c115db7e05d205bc3))
+* **inversion:** least squares from term functions, and the plateau inversion ([afb06a0](https://github.com/sgjholt/SpecMod/commit/afb06a0b536339cad3f2e74d6170813ef11d9f68))
+* **inversion:** plateau inversion for local and regional networks ([61bd5dc](https://github.com/sgjholt/SpecMod/commit/61bd5dc7dfc2487ce702a48f5c3bfc7f85c0f51f))
+* **inversion:** project coordinates with pyproj; Voronoi cells in km ([3f4741e](https://github.com/sgjholt/SpecMod/commit/3f4741e1c62eb100e78b90d5e3406d98c185f86e))
+* **inversion:** ray paths and fields in a projection ([2f1a1fb](https://github.com/sgjholt/SpecMod/commit/2f1a1fb18c156d7c315d776a045dcd9aca2b648a))
+* **inversion:** smoothing pick, coverage tools, per-event K, Yellowstone check ([fb781ed](https://github.com/sgjholt/SpecMod/commit/fb781ed4ac2b704cd8c79f9777f395287871e21e))
+* **inversion:** source K per event from a layered medium in fit_sources ([27dccc2](https://github.com/sgjholt/SpecMod/commit/27dccc29adbefd0c5352c90fcd308d90222c2d57))
+* **magnitude:** median event Mw with its spread, station corrections, and a layered medium ([59eaafa](https://github.com/sgjholt/SpecMod/commit/59eaafa29e2474f31517f0fba55b52e93a03e4cd))
+* **magnitude:** take V_S and rho at each source depth from a layered model ([39882fe](https://github.com/sgjholt/SpecMod/commit/39882fe64916a4a6f1a56a15d8c4659295268f1b))
+* **preprocess:** rotate horizontals to radial and transverse by their inventory azimuths ([eca632e](https://github.com/sgjholt/SpecMod/commit/eca632e585bdf64593dbbfd7fb0f282c09e82d0d))
+* **studies:** a resumable batch runner for the Magna reproduction ([191cfd5](https://github.com/sgjholt/SpecMod/commit/191cfd5f1ee48785dbdc767665ac674670a558c1))
+* **studies:** compare each Magna event's Mw with the published catalogue ([ecbe83f](https://github.com/sgjholt/SpecMod/commit/ecbe83f8442337274fdb9b15d0e22a918b532dd2))
+
+
+### Bug Fixes
+
+* **inversion:** corner frequencies that fit, and say when the band does not resolve them ([16dd57a](https://github.com/sgjholt/SpecMod/commit/16dd57ac14ef70c409e1cda75d9943666058559c))
+* **preprocess:** keep ObsPy's duplicate-epoch warning out of the rotation ([a513dce](https://github.com/sgjholt/SpecMod/commit/a513dce3afd1a470d1b6d99448ece92b67b3c4a6))
+
+
+### Code Refactoring
+
+* **vendor:** give the qiinv DFT result an explicit complex dtype ([1733d46](https://github.com/sgjholt/SpecMod/commit/1733d46781185f907e43cc958b105d8e9a2ed629))
+
+
+### Documentation
+
+* **core:** reword the separable-pieces bullet in the collection docstring ([3722552](https://github.com/sgjholt/SpecMod/commit/3722552f4edfdc28bc0a2bc56652889465377d9d))
+* **core:** say band selection in the collection docstring ([ef7e92b](https://github.com/sgjholt/SpecMod/commit/ef7e92bdd850c11909e66b963014d788853ef5e9))
+* cut narrative and history from the guides, docstrings and comments ([71af9a2](https://github.com/sgjholt/SpecMod/commit/71af9a2d894ea021e62574639addf1952c1f268c))
+* each section reads on its own, without internal shorthand ([73fbce3](https://github.com/sgjholt/SpecMod/commit/73fbce381d659ec8d4de427a22ce5b9ba239ada7))
+* guide to station and event Mw from a fit table ([f87c728](https://github.com/sgjholt/SpecMod/commit/f87c7287b681de5ec45ea9704d27e7d4e0392e96))
+* **inversion:** chord stays the 3D default; surface paths for Lg ([aac351b](https://github.com/sgjholt/SpecMod/commit/aac351b0695afc913557b87127698f75c9fa3818))
+* **inversion:** repair the Yellowstone reference hash table ([7df8ef7](https://github.com/sgjholt/SpecMod/commit/7df8ef76d9ec0f6315f65058ce0590350f8e2fd8))
+* **inversion:** state the weights behind the integral picks ([9332aa4](https://github.com/sgjholt/SpecMod/commit/9332aa4aa832e5ca8e232fc13cd525e3a94b5c1d))
+* **inversion:** write the moment conversion out instead of K ([d5670c5](https://github.com/sgjholt/SpecMod/commit/d5670c54fea0749fb5b29b79e70d5e0ab8fdfaa5))
+* link to the section that explains a term instead of shorthand ([9da9c5a](https://github.com/sgjholt/SpecMod/commit/9da9c5afc21779314575fbb2811d8fa18f09b5ab))
+* make each section read on its own, linking terms to where they are defined ([b8c2414](https://github.com/sgjholt/SpecMod/commit/b8c24142d7d5f89195bf0e6637dba73c02c0e3f2))
+* plain wording in the Magna notebook, plan and study files ([8d31948](https://github.com/sgjholt/SpecMod/commit/8d319487b8262fd8c487727ec166bc1e5b1d3098))
+* **plan:** check the Magna plan against the manuscript ([963a2ae](https://github.com/sgjholt/SpecMod/commit/963a2aeb0dd723c4f7e669c97cbf86586ce0109c))
+* **plan:** fold in what the R1 manuscript settles about the Magna run ([0122524](https://github.com/sgjholt/SpecMod/commit/0122524a28c5047a18a5bf05ff551a3ce5829f52))
+* **plan:** mark the Magna gaps the open PRs close ([044089b](https://github.com/sgjholt/SpecMod/commit/044089bb4640898a99d14cf38365edf7e4424257))
+* **plan:** plan the Magna reproduction run, and record the gaps it found ([8397758](https://github.com/sgjholt/SpecMod/commit/8397758f7d40f53fb941e3f16f8bfdc156ae39d3))
+* **plan:** plan the Magna stages against the committed reference files ([5abaad2](https://github.com/sgjholt/SpecMod/commit/5abaad26c0c698849382182068f63afc504700c9))
+* **plan:** point the Magna plan at [#61](https://github.com/sgjholt/SpecMod/issues/61) now that it holds the rotation ([d4d54b7](https://github.com/sgjholt/SpecMod/commit/d4d54b775c5011fa27afc24ef7f7ff3b40ca2f16))
+* **plan:** use the transverse only, fetch the horizontals, and record the rotation gap ([df2f6bc](https://github.com/sgjholt/SpecMod/commit/df2f6bc1b56e9cf583b4d0d6704176319cea4692))
+* **roadmap:** list the merged, unreleased 0.9.0 work as in progress ([4ca0796](https://github.com/sgjholt/SpecMod/commit/4ca07967037c85ce34706c4e8abc5fa7bb747484))
+
 ## [0.8.1](https://github.com/sgjholt/SpecMod/compare/v0.8.0...v0.8.1) (2026-11-26)
 
 
