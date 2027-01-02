@@ -180,8 +180,12 @@ robust misfit needs its own smoothing pick.
 
 $$\log_{10} A_{ij}(f) = \log_{10} E_i(f) + \log_{10} P(R_{ij}, f) + \log_{10} Z_j(f)$$
 
-Method from Castro *et al.* (1990) and Morasca *et al.* (2025),
-doi:10.1785/0220250042, from the published form. Their GITpy is GPL v3 or
+Method from Castro *et al.* (1990) and Morasca *et al.* (2025, *Seismol.
+Res. Lett.* 96, 3866-3879, doi:10.1785/0220250042), from the published form:
+their eq. 1, both constraints, eq. 2 without kappa and eqs. 13 and 14 with
+$k_r = 0$ checked against the code. Their eq. 4 as printed gives $f_c$ 100
+times too high with $M_0$ in N m and 3 MPa; SpecMod uses
+$f_c = 0.4906\,\beta\,(\Delta\sigma/M_0)^{1/3}$ in SI units. Their GITpy is GPL v3 or
 later and SpecMod is MIT, so none of its code is read into or ported to
 SpecMod.
 
@@ -189,31 +193,40 @@ SpecMod.
 |---|---|---|
 | Problems | one per frequency, each with the records that frequency has; nodes shared by every frequency | the request: records differ by frequency after the signal-to-noise check |
 | Path | non-parametric: values at distance nodes, interpolated as in the plateau inversion, smoothed with the plateau defaults (curvature, integral form), one factor picked by L-curve at the frequency with most records and held at every frequency | reuse of the plateau inversion |
-| Source against path | hard: $P(R_\text{ref}, f) = 1$, $R_\text{ref}$ the first node by default | suggested on request, built |
+| Source against path | hard: $P(R_\text{ref}, f) = 1$; by default $R_\text{ref}$ is the smallest node with at least 20 records between its neighbouring nodes at every solved frequency, reported with the count per frequency; a number overrides it | the request, after Morasca *et al.* (2025), who pin it at 10 km, the smallest distance with good data |
 | Source against site | hard: the mean of every site term is 0 (default), one station's term is 0, or the mean over named stations of term minus known response is 0; the choice is reported per frequency | suggested on request, built |
 | Checks | per frequency: enough records, one connected group of events and stations, every level fixed; a frequency that fails is reported with no values | suggested on request, built |
 | Source model | `fit_sources`: $\log_{10}\Omega + n \log_{10}(2\pi f) - \log_{10}(1 + (f/f_c)^\gamma) + c(f)$ per event, weighted by the inversion's standard errors; $M_0$ from $\Omega$ at the reference distance. Corners on a grid first (the level exact at each), then the resolved events refined together for their errors. A corner whose $\Delta\chi^2 = 4$ range stays open at the grid's end is reported as above or below the band, with a limit and no value | the request: Mw and fc. The grid replaced undamped Gauss-Newton steps, which failed on small events with corners above the band (review of #76) |
-| Shared correction | $c(f)$, one value per frequency for every event, zero at the lowest; on by default after a sum reference, off otherwise; refused with fewer than 3 resolved corners or corners spanning under 0.3 in $\log_{10}$ | suggested on review of #76, built. On the synthetics it also takes out a shared corner error with known references (+0.07 to +0.085 regional, to +0.002 to +0.006); whether to turn it on there by default is open |
-| Known Mw | the mean of known minus fitted $\log_{10} M_0$ over the known events, reported and applied as `mw_calibrated`; it ties only the long-period level | suggested on request, built. With the correction, Mw before the offset sits 0.003 to 0.064 low on the synthetics, and within 0.005 after it |
+| Shared correction | $c(f)$, one value per frequency for every event, zero at the lowest; on by default after a sum reference, off otherwise; refused with fewer than 3 resolved corners or corners spanning under 0.3 in $\log_{10}$ | suggested on review of #76, built. With known references and the reference distance at the first well-sampled node, the shared corner error is -0.007 to +0.045 (local) and +0.002 to +0.016 (regional) without it, -0.008 to +0.010 and +0.001 to +0.005 with it; whether to turn it on there by default is open |
+| Known Mw | the mean of known minus fitted $\log_{10} M_0$ over the known events whose plateau lies in the band (corner, or its lower limit, at least twice the lowest fitted frequency), reported and applied as `mw_calibrated`; it ties only the long-period level. Morasca *et al.* (2025) apply known Mw the same way, as one average offset after the inversion | suggested on request, built. With the correction, Mw before the offset sits 0.021 to 0.059 low on the synthetics, and within 0.004 after it |
+| Fixed Mw | `fixed_mw`: the event's level held at its moment shifted by the known-Mw offset, its corner the only free value; refused without known events whose plateau is in the band | the request, after Morasca *et al.* (2025), who fix Mw above 5.5 where $f_c$ is below the band. The offset matters: ignored under a sum reference, the fixed events' corners come out 0.03 to 0.05 low |
+| Fit band | `frequency_range`: one range, a range per event, or a function of Mw | the request, after Morasca *et al.* (2025) |
 | Reference checks | a reference station the table never has is refused; a sum over different stations at different frequencies is warned of, with the count per frequency | review of #76 |
 | Attenuation | `fit_attenuation`: $G(R)$ as power laws joined at given hinges, one $1/Q$ per frequency; a free $G$ per node trades off exactly with $Q \propto f$ | suggested on request (parametric paths), built as a second step |
 | 2D/3D | `field_lengths`: a field on cells added along each path, its path-weighted mean held at zero, with a damping or covariance prior | the request |
 | Solve | least squares, direct, by default; misfit and algorithm passed through | the request |
 
 Measured on the synthetic networks (seed 0), rock stations' known responses
-as the reference, reference-distance decay removed, no correction: path rms
-0.041 (local) and 0.067 (regional); site rms 0.015 and 0.031; Mw error
--0.002 and -0.021 on average, 0.008 and 0.022 rms, +0.004 and +0.002 after
-the known-Mw offset; $\log_{10} f_c$ error -0.023 and +0.048 on average,
-0.037 and 0.051 rms; errors over standard errors spread by 0.54 to 0.70. $Q$
-comes back within 5 to 17% at 1 Hz and above on the regional case and 0.56
-to 0.86 of the truth on the local one.
+as the reference, reference distance 9.5 km (local) and 52 km (regional),
+reference-distance decay removed, no correction: path rms 0.024 and 0.063;
+site rms 0.015 and 0.031; Mw error +0.007 and -0.014 on average, 0.011 and
+0.015 rms, +0.003 and +0.002 after the known-Mw offset; $\log_{10} f_c$
+error -0.007 and +0.004 on average, 0.026 and 0.009 rms; errors over
+standard errors spread by 0.79 to 1.26. $Q$ comes back 9 to 19% high at
+1 Hz and above on the regional case and 0.70 to 0.94 of the truth on the
+local one. With $1/R$ for the spreading to the reference distance, Mw is
+0.058 low on the local case ($G \propto R^{-1.1}$ there) and +0.003 after
+the offset.
 
-With the sites summing to zero (seeds 0 to 2), the corners come out 0.32 to
-0.35 low in $\log_{10}$ (local) and 0.063 to 0.073 low (regional) without
-the correction, and within 0.011 with it. With a true falloff of 1.7 or 2.5
-and $\gamma = 2$ fitted, the mean corner error stays within 0.061 and the rms
-reaches 0.145.
+With the sites summing to zero (seeds 0 to 2), the corners come out 0.37 to
+0.39 low in $\log_{10}$ (local) and 0.19 to 0.20 low (regional) without the
+correction, and within 0.008 with it. With a true falloff of 1.7 or 2.5 and
+$\gamma = 2$ fitted, the mean corner error stays within 0.061 and the rms
+reaches 0.156.
+
+Events with $f_c$ below the band (40 events up to Mw 5.8 local and 6.8
+regional, seeds 0 and 1): with their Mw fixed, their corners come back
+within 0.011 in $\log_{10}$.
 
 Constrained steps are solved in the hard constraints' null space. Solved
 through the normal matrix, a constraint beside data rows of order $10^3$

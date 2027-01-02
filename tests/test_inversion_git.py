@@ -122,7 +122,7 @@ class TestLocalNetwork:
 
     def test_path_and_sites_come_back(self, local) -> None:  # type: ignore[no-untyped-def]
         """The path within 0.08 rms of the truth relative to the reference
-        distance (0.041 measured), the site responses within 0.03 (0.015)."""
+        distance (0.024 measured), the site responses within 0.03 (0.015)."""
         case, result, *_ = local
         paths = result.paths[result.paths["covered"] & (result.paths["stderr"] > 0)]
         truth = case.true_path(paths["distance_km"], paths["frequency"])
@@ -136,9 +136,9 @@ class TestLocalNetwork:
         assert np.sqrt(np.mean((sites["log10_z"] - true_sites) ** 2)) < 0.03
 
     def test_mw_and_fc_come_back_within_their_errors(self, local) -> None:  # type: ignore[no-untyped-def]
-        """Brune fits to the source spectra give Mw within 0.02 rms (0.008) and
-        fc within 0.09 in log10 (0.037). The errors over their standard errors
-        spread by 0.66 and 0.70: the error bars cover the errors, a little
+        """Brune fits to the source spectra give Mw within 0.02 rms (0.011) and
+        fc within 0.09 in log10 (0.026). The errors over their standard errors
+        spread by 0.79 and 0.80: the error bars cover the errors, a little
         wide."""
         case, *_, sources = local
         errors = _mw_fc_errors(sources, case)
@@ -157,7 +157,7 @@ class TestRegionalNetwork:
         assert result.frequencies["misfit"].between(0.085, 0.115).all()
 
     def test_path_comes_back_to_1600_km(self, regional) -> None:  # type: ignore[no-untyped-def]
-        """The path within 0.13 rms (0.067 measured) over 7 to 1,600 km."""
+        """The path within 0.13 rms (0.063 measured) over 7 to 1,600 km."""
         case, result, *_ = regional
         paths = result.paths[result.paths["covered"] & (result.paths["stderr"] > 0)]
         truth = case.true_path(paths["distance_km"], paths["frequency"])
@@ -165,8 +165,9 @@ class TestRegionalNetwork:
         assert np.sqrt(np.mean((paths["log10_p"] - truth) ** 2)) < 0.13
 
     def test_mw_and_fc_come_back(self, regional) -> None:  # type: ignore[no-untyped-def]
-        """Mw within 0.045 rms (0.022, biased -0.021) and fc within 0.1 in log10
-        (0.051); the error bars cover the errors (spreads 0.60 and 0.54)."""
+        """Mw within 0.045 rms (0.015, biased -0.014) and fc within 0.1 in log10
+        (0.009); the errors over their standard errors spread by 1.26 and
+        0.93."""
         case, *_, sources = regional
         errors = _mw_fc_errors(sources, case)
         assert np.sqrt(np.mean(errors["mw"] ** 2)) < 0.045
@@ -174,8 +175,8 @@ class TestRegionalNetwork:
         assert 0.3 < errors["mw_z"].std() < 1.5
 
     def test_known_mw_takes_out_the_level_offset(self, regional) -> None:  # type: ignore[no-untyped-def]
-        """The eight known events put the fitted log10 M0 0.034 low; shifted by
-        that, the Mw bias falls from -0.021 to +0.002. Under 0.01 here."""
+        """The eight known events put the fitted log10 M0 0.024 low; shifted by
+        that, the Mw bias falls from -0.014 to +0.002. Under 0.01 here."""
         case, *_, sources = regional
         errors = _mw_fc_errors(sources, case)
         assert sources.known == 8
@@ -185,9 +186,9 @@ class TestRegionalNetwork:
 
     def test_q_comes_back_above_1_hz(self, regional) -> None:  # type: ignore[no-untyped-def]
         """Q(f) = 300 f^0.5 from the path terms, with G(R) as power laws joined
-        at 100 km: within 25% at 1 Hz and above (5 to 17% measured). Below
-        1 Hz, over these distances, G and Q trade off and Q comes out up to
-        1.8 times too high."""
+        at 100 km: within 25% at 1 Hz and above (9 to 19% high measured).
+        Below 1 Hz, over these distances, G and Q trade off and Q comes out up
+        to 1.6 times too high."""
         case, _, attenuation, _ = regional
         rows = attenuation.quality[attenuation.quality["frequency"] >= 1.0]
         ratio = rows["q"] / case.quality(rows["frequency"])
@@ -207,8 +208,8 @@ class TestSiteReference:
 
     def test_sum_to_zero_puts_the_mean_kappa_into_fc(self, summed) -> None:  # type: ignore[no-untyped-def]
         """With the site terms summing to zero, the mean site response goes into
-        every source spectrum. Its kappa (0.0245 s on average here) steepens
-        them: without the shared correction, fc comes out 0.38 low in log10.
+        every source spectrum. Its kappa (0.024 s on average here) steepens
+        them: without the shared correction, fc comes out 0.39 low in log10.
         Recorded: more than 0.25 low."""
         case, result = summed
         assert set(result.site_reference.values()) == {"mean of all 25 site terms = 0"}
@@ -220,8 +221,8 @@ class TestSiteReference:
     def test_the_shared_correction_takes_it_out(self, summed) -> None:  # type: ignore[no-untyped-def]
         """c(f), one value per frequency shared by every event and 0 at the
         lowest, on by default after a sum reference: fc within 0.05 on average
-        and 0.06 rms (0.002 and 0.025 measured), error bars matching (spread
-        0.99). Mw sits 0.016 low before the known-Mw offset and 0.003 high
+        and 0.06 rms (0.003 and 0.025 measured), error bars matching (spread
+        0.99). Mw sits 0.024 low before the known-Mw offset and 0.003 high
         after it."""
         case, result = summed
         fit = fit_sources(result, spreading=_spreading(case), known_mw=case.known_mw)
@@ -312,6 +313,177 @@ class TestCornerFrequencies:
         assert above["fc"].isna().all()
         assert (above["fc_true"] >= 0.9 * above["fc_lower"]).all()
         assert above["mw"].notna().all()
+
+
+class TestReferenceDistance:
+    """By default the path is pinned at the smallest node with at least
+    ``reference_records`` (20) records between its neighbouring nodes at every
+    solved frequency. The source spectra are at that distance, so M0 holds the
+    spreading to it; with the default 1/R the known-Mw offset takes out the
+    difference from the true G(R)."""
+
+    def test_the_default_is_the_first_well_sampled_node(self, local, regional) -> None:  # type: ignore[no-untyped-def]
+        for case, result in ((local[0], local[1]), (regional[0], regional[1])):
+            solved = result.frequencies[result.frequencies["status"] == "solved"]
+            assert solved["reference_records"].min() >= 20
+            assert result.reference_km > case.table["rhyp"].min()
+        assert local[1].reference_km < 20.0
+        assert 20.0 < regional[1].reference_km < 100.0
+
+    def test_a_number_overrides_it(self) -> None:
+        case = local_spectra(0, n_events=20)
+        result = invert_git(
+            case.table,
+            frequencies=[case.frequencies[4]],
+            smoothing=0.02,
+            reference_km=30.0,
+        )
+        assert result.reference_km == 30.0
+
+    def test_too_few_records_anywhere_is_refused(self) -> None:
+        case = local_spectra(0, n_events=20)
+        with pytest.raises(ValueError, match="reference_records"):
+            invert_git(
+                case.table,
+                smoothing=0.02,
+                site_reference=case.reference_sites(),
+                reference_records=10_000,
+            )
+
+    def test_mw_with_the_default_spreading(self, local, regional) -> None:  # type: ignore[no-untyped-def]
+        """With 1/R in place of the true G(R) to the reference distance (9.5
+        km local, where G falls as R^-1.1; 52 km regional, where G is 1/R),
+        Mw before the offset is -0.058 and -0.014 off (seed 0); after it,
+        +0.003 and +0.002, rms 0.008 and 0.006."""
+        for case, result, attenuation, _ in (local, regional):
+            fit = fit_sources(result, known_mw=case.known_mw, attenuation=attenuation)
+            errors = _mw_fc_errors(fit, case)
+            assert abs(errors["calibrated"].mean()) < 0.02
+            assert np.sqrt((errors["calibrated"] ** 2).mean()) < 0.04
+
+
+class TestSourceFrequencyRange:
+    """``frequency_range`` as one range, a mapping per event, or a function
+    of Mw: each event is fitted over its own range."""
+
+    def test_one_range_for_all(self, local) -> None:  # type: ignore[no-untyped-def]
+        case, result, attenuation, _ = local
+        fit = fit_sources(result, attenuation=attenuation, frequency_range=(1.0, 10.0))
+        used = case.frequencies[(case.frequencies >= 1.0) & (case.frequencies <= 10.0)]
+        assert fit.table["frequencies"].max() <= len(used)
+
+    def test_a_range_per_event(self, local) -> None:  # type: ignore[no-untyped-def]
+        _, result, attenuation, _ = local
+        events = sorted(result.sources["event"].unique())
+        ranges = dict.fromkeys(events[:10], (2.0, 25.0))
+        fit = fit_sources(result, attenuation=attenuation, frequency_range=ranges)
+        rows = result.sources[np.isfinite(result.sources["stderr"])]
+        for event in events[:10]:
+            part = rows[rows["event"] == event]
+            expected = ((part["frequency"] >= 2.0) & (part["frequency"] <= 25.0)).sum()
+            got = fit.table.set_index("event").loc[event, "frequencies"]
+            assert got == expected
+        other = fit.table.set_index("event").loc[events[10], "frequencies"]
+        assert other == (rows["event"] == events[10]).sum()
+
+    def test_a_range_by_magnitude(self, local) -> None:  # type: ignore[no-untyped-def]
+        """Events under Mw 2.5 fitted from 1 Hz, the rest from 0.5 Hz: Mw
+        and fc still come back (seed 0: Mw rms 0.009, fc rms 0.027)."""
+        case, result, attenuation, _ = local
+        fit = fit_sources(
+            result,
+            spreading=_spreading(case),
+            known_mw=case.known_mw,
+            attenuation=attenuation,
+            frequency_range=lambda mw: (1.0, 25.0) if mw < 2.5 else (0.5, 25.0),
+        )
+        both = fit.table.merge(case.events, on="event", suffixes=("", "_true"))
+        small = both[both["mw_true"] < 2.4]
+        assert small["frequencies"].max() <= int((case.frequencies >= 1.0).sum())
+        errors = _mw_fc_errors(fit, case)
+        assert np.sqrt((errors["calibrated"] ** 2).mean()) < 0.04
+        assert np.sqrt(np.nanmean(errors["log_fc"] ** 2)) < 0.06
+
+
+@pytest.fixture(
+    scope="module",
+    params=[("local", 0), ("local", 1), ("regional", 0), ("regional", 1)],
+    ids=lambda p: f"{p[0]}-{p[1]}",
+)
+def large(request):  # type: ignore[no-untyped-def]
+    """40 events up to Mw 5.8 (local) or 6.8 (regional), so the largest have
+    fc under the lowest frequency; each case's events with fc below the band
+    are fixed at their true Mw."""
+    which, seed = request.param
+    if which == "local":
+        case = local_spectra(seed, n_events=40, mw=(1.5, 5.8))
+        hinges = [40.0, 70.0]
+    else:
+        case = regional_spectra(seed, n_events=40, mw=(3.0, 6.8))
+        hinges = [100.0]
+    result = invert_git(case.table, site_reference=case.reference_sites())
+    attenuation = fit_attenuation(
+        result, velocity_km_s=case.velocity_km_s, hinges_km=hinges
+    )
+    below = case.events[case.events["fc"] < case.frequencies.min()]
+    fixed = dict(zip(below["event"], below["mw"], strict=True))
+    fit = fit_sources(
+        result,
+        spreading=_spreading(case),
+        known_mw=case.known_mw,
+        fixed_mw=fixed,
+        attenuation=attenuation,
+    )
+    return case, result, attenuation, fixed, fit
+
+
+class TestFixedMagnitude:
+    """``fixed_mw`` holds an event's moment and fits its corner alone. The
+    spectra's level is off the true moments by the offset the known events
+    measure, so the fixed moment is put on that level; the offset is taken
+    from known events whose plateau is in the band. Measured over the four
+    cases: fixed events' fc within 0.011 in log10 (0.03 or more with the
+    offset ignored, the sum reference)."""
+
+    def test_the_corner_of_a_fixed_event_comes_back(self, large) -> None:  # type: ignore[no-untyped-def]
+        case, _, _, fixed, fit = large
+        assert len(fixed) >= 3
+        both = fit.table.merge(case.events, on="event", suffixes=("", "_true"))
+        held = both[both["event"].isin(fixed)]
+        assert (held["fc_status"] == "resolved").all()
+        assert np.abs(np.log10(held["fc"] / held["fc_true"])).max() < 0.03
+
+    def test_a_fixed_event_keeps_its_magnitude(self, large) -> None:  # type: ignore[no-untyped-def]
+        _, _, _, fixed, fit = large
+        table = fit.table.set_index("event")
+        for event, mw in fixed.items():
+            assert table.loc[event, "mw_fixed"]
+            assert table.loc[event, "mw_calibrated"] == pytest.approx(mw)
+        assert not table.loc[~table.index.isin(fixed), "mw_fixed"].any()
+
+    def test_the_offset_uses_known_events_with_their_plateau_in_band(
+        self, large
+    ) -> None:  # type: ignore[no-untyped-def]
+        case, _, _, fixed, fit = large
+        assert 0 < fit.known < len(case.known_mw)
+        free = fit.table[~fit.table["event"].isin(fixed)]
+        errors = _mw_fc_errors(fit, case).loc[free.index]
+        assert np.sqrt((errors["calibrated"] ** 2).mean()) < 0.04
+
+    def test_fixed_mw_needs_known_mw(self, large) -> None:  # type: ignore[no-untyped-def]
+        _, result, attenuation, fixed, _ = large
+        with pytest.raises(ValueError, match="plateau lies in the band"):
+            fit_sources(result, fixed_mw=fixed, attenuation=attenuation)
+
+    def test_a_fixed_event_not_in_the_table_is_refused(self, large) -> None:  # type: ignore[no-untyped-def]
+        case, result, attenuation, _, _ = large
+        with pytest.raises(KeyError, match="nothing"):
+            fit_sources(
+                result,
+                known_mw=case.known_mw,
+                fixed_mw={"nothing": 6.0},
+                attenuation=attenuation,
+            )
 
 
 class TestFrequencyChecks:

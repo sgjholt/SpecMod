@@ -597,10 +597,14 @@ def _with_corners(events: Any, rng: np.random.Generator) -> Any:
 
 
 def local_spectra(
-    seed: int = 0, *, n_events: int = 80, falloff: float = 2.0
+    seed: int = 0,
+    *,
+    n_events: int = 80,
+    falloff: float = 2.0,
+    mw: tuple[float, float] = (1.5, 3.5),
 ) -> SyntheticSpectra:
     """A local network's spectra: the stations of :func:`local_network`,
-    events of Mw 1.5 to 3.5 within 40 km, 14 frequencies from 0.5 to 25 Hz.
+    events of Mw 1.5 to 3.5 (``mw``) within 40 km, 14 frequencies from 0.5 to 25 Hz.
 
     :math:`G(R)` as in :func:`local_network`, :math:`Q(f) = 100 f^{0.7}`,
     :math:`\\beta` 3.5 km/s. Sites: level and slope per decade scattered by
@@ -619,9 +623,7 @@ def local_spectra(
         references=3,
     )
     events = _with_corners(
-        _events(
-            n_events, centre, rng, radius_km=40.0, depth_km=(2.0, 15.0), mw=(1.5, 3.5)
-        ),
+        _events(n_events, centre, rng, radius_km=40.0, depth_km=(2.0, 15.0), mw=mw),
         rng,
     )
     return synthetic_spectra(
@@ -639,10 +641,14 @@ def local_spectra(
 
 
 def regional_spectra(
-    seed: int = 0, *, n_events: int = 60, falloff: float = 2.0
+    seed: int = 0,
+    *,
+    n_events: int = 60,
+    falloff: float = 2.0,
+    mw: tuple[float, float] = (3.0, 5.5),
 ) -> SyntheticSpectra:
     """A regional network's spectra: the stations of :func:`regional_network`,
-    events of Mw 3 to 5.5 within 400 km, 12 frequencies from 0.2 to 10 Hz.
+    events of Mw 3 to 5.5 (``mw``) within 400 km, 12 frequencies from 0.2 to 10 Hz.
 
     :math:`G(R)` as in :func:`regional_network`, :math:`Q(f) = 300 f^{0.5}`,
     :math:`\\beta` 3.5 km/s; sites and corners as in :func:`local_spectra`,
@@ -666,9 +672,7 @@ def regional_spectra(
         references=3,
     )
     events = _with_corners(
-        _events(
-            n_events, centre, rng, radius_km=400.0, depth_km=(5.0, 25.0), mw=(3.0, 5.5)
-        ),
+        _events(n_events, centre, rng, radius_km=400.0, depth_km=(5.0, 25.0), mw=mw),
         rng,
     )
     return synthetic_spectra(
