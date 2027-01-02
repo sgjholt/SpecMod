@@ -954,7 +954,7 @@ FrequencyRange = (
 PLATEAU_FACTOR = 2.0
 
 
-def _log10_k_reference(
+def _log10_conversion_at(
     reference_km: float,
     constants: MediumConstants | None,
     spreading: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
@@ -969,7 +969,7 @@ def _log10_k_reference(
     return float(np.log10(unit[0]))
 
 
-def _event_k(
+def _event_conversion(
     events: Sequence[Hashable],
     reference_km: float,
     *,
@@ -985,13 +985,13 @@ def _event_k(
             "a medium was given but no event has a source depth: pass depths, "
             "or give invert_git a table with a depth column"
         )
-    log_k: dict[Hashable, float] = {}
+    log_conversion: dict[Hashable, float] = {}
     labels: dict[Hashable, str] = {}
     for event in events:
         depth = depths.get(event) if medium is not None else None
         at_source, labels[event] = source_constants(medium, depth, fallback=constants)
-        log_k[event] = _log10_k_reference(reference_km, at_source, spreading)
-    return log_k, labels
+        log_conversion[event] = _log10_conversion_at(reference_km, at_source, spreading)
+    return log_conversion, labels
 
 
 def _plateau_in_band(fit: Mapping[str, Any]) -> bool:
@@ -1008,7 +1008,7 @@ def _offset(
     levels: Mapping[Hashable, float],
     fits: Mapping[Hashable, Mapping[str, Any]],
     known_mw: Mapping[Hashable, float],
-    log_k: Mapping[Hashable, float],
+    log_conversion: Mapping[Hashable, float],
 ) -> tuple[float, float, int]:
     """Mean and spread of known minus fitted ``log10 M0`` over the known
     events whose plateau is in the band and whose level was fitted."""
@@ -1024,7 +1024,10 @@ def _offset(
     if not usable:
         return float("nan"), float("nan"), 0
     differences = np.array(
-        [1.5 * float(known_mw[e]) + 9.1 - (levels[e] + log_k[e]) for e in usable]
+        [
+            1.5 * float(known_mw[e]) + 9.1 - (levels[e] + log_conversion[e])
+            for e in usable
+        ]
     )
     spread = float(np.std(differences, ddof=1)) if len(usable) > 1 else float("nan")
     return float(np.mean(differences)), spread, len(usable)
@@ -1145,7 +1148,7 @@ def fit_sources(
         )
     shared = _uses_sum(result) if correction is None else bool(correction)
     power = MOTION_POWER[motion]
-    log_k, medium_labels = _event_k(
+    log_conversion, medium_labels = _event_conversion(
         sorted(rows["event"].unique(), key=str),
         result.reference_km,
         constants=constants,
@@ -1161,9 +1164,11 @@ def fit_sources(
         code, labels = codes(rows["frequency"])
         fits, _ = _alternate(rows, code, len(labels), **settings)  # type: ignore[arg-type]
         levels = {e: v["level"] for e, v in fits.items()}
-        offset, _, n = _offset(levels, fits, known, log_k)
+        offset, _, n = _offset(levels, fits, known, log_conversion)
         shift = offset if n else 0.0
-        out = {e: (2.0 / 3.0) * (levels[e] + log_k[e] + shift - 9.1) for e in fits}
+        out = {
+            e: (2.0 / 3.0) * (levels[e] + log_conversion[e] + shift - 9.1) for e in fits
+        }
         out.update({e: float(m) for e, m in known.items()})
         out.update({e: float(m) for e, m in fixed.items()})
         return out
@@ -1184,7 +1189,7 @@ def fit_sources(
         if missing:
             raise KeyError(f"events in fixed_mw without a source spectrum: {missing}")
         offset, _, n = _offset(
-            {e: v["level"] for e, v in fits.items()}, fits, known, log_k
+            {e: v["level"] for e, v in fits.items()}, fits, known, log_conversion
         )
         if n == 0:
             raise ValueError(
@@ -1192,7 +1197,10 @@ def fit_sources(
                 "spectra's level differs from the true moments by an offset they "
                 "measure, and a fixed moment must be put on that level"
             )
-        levels = {e: 1.5 * float(m) + 9.1 - log_k[e] - offset for e, m in fixed.items()}
+        levels = {
+            e: 1.5 * float(m) + 9.1 - log_conversion[e] - offset
+            for e, m in fixed.items()
+        }
         fits, start_correction = _alternate(
             rows,
             frequency_code,
@@ -1222,7 +1230,7 @@ def fit_sources(
         frequencies=frequencies,
         shared=shared,
         levels=levels,
-        log_k=log_k,
+        log_conversion=log_conversion,
         medium_labels=medium_labels,
         known_mw=known,
         fixed_mw=fixed,
@@ -1375,7 +1383,7 @@ def _source_table(
     frequencies: Sequence[Hashable],
     shared: bool,
     levels: Mapping[Hashable, float],
-    log_k: Mapping[Hashable, float],
+    log_conversion: Mapping[Hashable, float],
     medium_labels: Mapping[Hashable, str],
     known_mw: Mapping[Hashable, float],
     fixed_mw: Mapping[Hashable, float],
@@ -1404,8 +1412,8 @@ def _source_table(
                 "event": event,
                 "log10_omega": omega,
                 "log10_omega_stderr": level_err.get(event, nan),
-                "m0": 10.0 ** (omega + log_k[event]),
-                "mw": (2.0 / 3.0) * (omega + log_k[event] - 9.1),
+                "m0": 10.0 ** (omega + log_conversion[event]),
+                "mw": (2.0 / 3.0) * (omega + log_conversion[event] - 9.1),
                 "mw_stderr": (2.0 / 3.0) * level_err.get(event, nan),
                 "mw_fixed": event in levels,
                 "medium": medium_labels[event],
@@ -1433,7 +1441,7 @@ def _source_table(
                 "stderr": solution.stderr["correction"],
             }
         )
-    offset, spread, known = _offset(level, fits, known_mw, log_k)
+    offset, spread, known = _offset(level, fits, known_mw, log_conversion)
     if known_mw:
         if not known:
             raise ValueError(

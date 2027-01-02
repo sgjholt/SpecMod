@@ -101,19 +101,19 @@ def around(
     return np.asarray(lons), np.asarray(lats)
 
 
-def _log10_k(
+def _log10_conversion(
     depth_km: NDArray[np.float64],
     constants: MediumConstants | None,
     medium: LayeredMedium | None,
 ) -> NDArray[np.float64]:
     from ..magnitude import source_constants  # noqa: PLC0415
-    from .plateau import _log10_k as log10_k  # noqa: PLC0415
+    from .plateau import _log10_conversion as log10_conversion  # noqa: PLC0415
 
     if medium is None:
-        return np.full(depth_km.size, log10_k(constants))
+        return np.full(depth_km.size, log10_conversion(constants))
     return np.array(
         [
-            log10_k(source_constants(medium, float(d), fallback=constants)[0])
+            log10_conversion(source_constants(medium, float(d), fallback=constants)[0])
             for d in depth_km
         ]
     )
@@ -141,7 +141,7 @@ def synthetic_plateaus(
     ``mw``; ``stations`` needs ``network``, ``station``, ``longitude``,
     ``latitude`` and ``correction``. Each plateau is
 
-    ``log10 M0 - log10 K + g(R) + S_j + e + u``
+    ``log10 M0 - log10(4 pi rho beta^3 R0 / (R_thetaphi F)) + g(R) + S_j + e + u``
 
     with ``R`` the hypocentral distance, ``e`` drawn from the reported error
     (log-normal about ``stderr_median``, ``stderr_spread`` the standard
@@ -189,7 +189,7 @@ def synthetic_plateaus(
             "rhyp": rhyp,
         }
     )
-    source = 1.5 * mw + 9.1 - _log10_k(depth, constants, medium)
+    source = 1.5 * mw + 9.1 - _log10_conversion(depth, constants, medium)
     site = pairs["correction"].to_numpy(dtype=np.float64)
 
     phases: Sequence[str | None] = (
@@ -435,15 +435,18 @@ class SyntheticSpectra:
 
     def true_source(self, event: str, f: ArrayLike) -> NDArray[np.float64]:
         """The displacement source spectrum as the path and site leave it,
-        ``log10 M0 - log10 K - log10(1 + (f / fc)^falloff)``, with ``K`` the moment
-        of a 1 m s plateau at 1 km under unit spreading, at the event's source
-        depth in ``medium`` when there is one."""
+        ``log10 M0 - log10(4 pi rho beta^3 R0 / (R_thetaphi F))
+        - log10(1 + (f / fc)^falloff)``, the second term the moment conversion
+        constant with ``R0`` = 1 km and the density and velocity at the
+        event's source depth in ``medium`` when there is one."""
         row = self.events.set_index("event").loc[event]
         freq = np.asarray(f, dtype=np.float64)
-        log10_k = _log10_k(np.array([float(row["depth_km"])]), None, self.medium)[0]
+        log10_conversion = _log10_conversion(
+            np.array([float(row["depth_km"])]), None, self.medium
+        )[0]
         return np.asarray(
             np.log10(row["m0"])
-            - log10_k
+            - log10_conversion
             - np.log10(1 + (freq / row["fc"]) ** self.falloff)
         )
 
@@ -497,8 +500,8 @@ def synthetic_spectra(
     is kept at a frequency where its true amplitude is at least ``snr``
     times ``10**noise_level(f)``. The source spectra fall off as
     ``f^-falloff`` above the corner (2 for Brune). With ``medium``, each
-    source's :math:`K` is the medium's at its depth; otherwise the
-    :class:`~specmod.magnitude.MediumConstants` defaults.
+    source's moment conversion constant takes the density and velocity at its
+    depth; otherwise the :class:`~specmod.magnitude.MediumConstants` defaults.
     """
     import pandas as pd  # noqa: PLC0415
 
@@ -527,12 +530,14 @@ def synthetic_spectra(
         falloff=falloff,
         medium=medium,
     )
-    log10_k = _log10_k(pairs["depth_km"].to_numpy(dtype=np.float64), None, medium)
+    log10_conversion = _log10_conversion(
+        pairs["depth_km"].to_numpy(dtype=np.float64), None, medium
+    )
     frames = []
     for f in freqs:
         source = (
             np.log10(pairs["m0"].to_numpy())
-            - log10_k
+            - log10_conversion
             - np.log10(1 + (f / pairs["fc"].to_numpy()) ** falloff)
         )
         site = (
@@ -618,8 +623,8 @@ def local_spectra(
     frequencies follow a 3 MPa Brune stress drop, scattered by 0.2 in
     ``log10``. Noise 0.1; a record is dropped at a frequency where it is
     within a factor 3 of the noise. ``falloff`` is the source spectra's
-    high-frequency falloff, 2 for Brune. ``medium`` gives each source's
-    :math:`K` at its depth, as in :func:`synthetic_spectra`.
+    high-frequency falloff, 2 for Brune. ``medium`` gives the density and
+    velocity at each source's depth, as in :func:`synthetic_spectra`.
     """
     rng = np.random.default_rng(seed)
     centre = (10.0, 45.0)

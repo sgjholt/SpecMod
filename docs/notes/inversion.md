@@ -37,7 +37,13 @@ solves). `smoothing="auto"` solves once per factor and once more, 26 times by de
 
 ## Plateau inversion
 
-$$\log_{10}\Omega_{ij} = \log_{10} M_{0,i} - \log_{10} K_i + g(R_{ij}) + S_j$$
+$$\log_{10}\Omega_{ij} = \log_{10} M_{0,i} - \log_{10}\frac{4\pi\rho_i\beta_i^3 R_0}{R_{\theta\phi} F} + g(R_{ij}) + S_j$$
+
+with $R_0 = 1$ km, from $M_0 = 4\pi\rho\beta^3 R\,\Omega_0/(R_{\theta\phi} F)$:
+$\rho_i$ and $\beta_i$ the density and shear velocity at event $i$'s source,
+$R$ the distance, $\Omega_0$ the plateau, $R_{\theta\phi}$ the average
+radiation pattern and $F$ the free-surface factor. The subtracted factor is
+the moment conversion constant.
 
 | Choice | Built as | Settled by |
 |---|---|---|
@@ -52,8 +58,8 @@ $$\log_{10}\Omega_{ij} = \log_{10} M_{0,i} - \log_{10} K_i + g(R_{ij}) + S_j$$
 | Smoothing form | `"integral"` (default): penalty $\lambda^2 W \int (g'')^2 dx$, $W = \sum 1/\sigma^2$, midpoint rule over the nodes, for `"curvature"` and `"differences"`. `"rows"`: the factor multiplies the rows, penalty $\alpha^2\lvert Rg\rvert^2$, `lininvbox`'s convention (479 for Yellowstone's 21.886), for raw factors. The L-curve's roughness is the penalty's own norm at factor 1 | the Yellowstone form reproduces the published model to 5e-11; the form $\alpha\lvert Dg\rvert^2$ with the same 21.886 moves the distance correction by up to 0.115. James: the integral form by default, the raw factor kept. Magna's 1.35 scales to about 11 on Yellowstone's nodes and data ($\sqrt{N}\,h^{-1.5}$, median spacings 0.114 and 0.026); how the Magna code applied its 1.35 is not known |
 | Plateau sigma | `sigma_column` (none by default): each plateau's reported error as its sigma, with `sigma_floor` added in quadrature. All missing (Powell): a warning and equal weights. Some missing: refused, or `missing_sigma` = `"median"`, `"drop"` or `"equal"` | James: equal weights by default, no floor. The reported error alone makes Mw worse (measured below) |
 | Site labels | `NET.STA`, from `network` and `station` or from `id`; `station_aliases` merges labels on purpose; `station_moments` looks up `NET.STA` first, then the station code | review of PR #74: codes alone merged two regional stations |
-| $g$ by group | `spreading_by`: one $g$ block per value (phase, region), own nodes and smoothing rows, source terms shared; a group tied to nothing is reported. `site_by_group`: site terms per group, each summing to zero over its own stations. `group_constants`, `group_medium`: a group's own $K$; otherwise every group's $K$ is the S-wave one, which a layered medium makes depth-dependent relative to P | review of PR #74, as an option. James: separate site terms per group as an option, off by default |
-| $K$ | per event from a `LayeredMedium` at the source depth; `MediumConstants` otherwise, and for an event without a depth | James |
+| $g$ by group | `spreading_by`: one $g$ block per value (phase, region), own nodes and smoothing rows, source terms shared; a group tied to nothing is reported. `site_by_group`: site terms per group, each summing to zero over its own stations. `group_constants`, `group_medium`: a group's own moment conversion constant; otherwise every group's is the S-wave one, which a layered medium makes depth-dependent relative to P | review of PR #74, as an option. James: separate site terms per group as an option, off by default |
+| Moment conversion constant | density and velocity at each event's source depth from a `LayeredMedium`; `MediumConstants` otherwise, and for an event without a depth | James |
 | Constraints | events of known Mw tied through $\log_{10} M_0 = 1.5 M_w + 9.1$; $\sum S_j = 0$. Either exact or within a stated uncertainty | the Magna notes |
 
 Checked two ways:
@@ -201,7 +207,7 @@ SpecMod.
 | Known Mw | the mean of known minus fitted $\log_{10} M_0$ over the known events whose plateau lies in the band (corner, or its lower limit, at least twice the lowest fitted frequency), reported and applied as `mw_calibrated`; it ties only the long-period level. Morasca *et al.* (2025) apply known Mw the same way, as one average offset after the inversion | suggested on request, built. With the correction, Mw before the offset sits 0.021 to 0.059 low on the synthetics, and within 0.004 after it |
 | Fixed Mw | `fixed_mw`: the event's level held at its moment shifted by the known-Mw offset, its corner the only free value; refused without known events whose plateau is in the band | the request, after Morasca *et al.* (2025), who fix Mw above 5.5 where $f_c$ is below the band. The offset matters: ignored under a sum reference, the fixed events' corners come out 0.03 to 0.05 low |
 | Fit band | `frequency_range`: one range, a range per event, or a function of Mw | the request, after Morasca *et al.* (2025) |
-| $K$ per event | `fit_sources(medium=)`: $K$ at each event's source depth (kept by `invert_git` from the table), constants without a medium or a depth, the choice reported per event; used for `m0`, the known-Mw offset and `fixed_mw` | James, on the plateau version: "If we have a velocity/density model then source depth variation makes sense. If not, then constant." |
+| Moment conversion constant | `fit_sources(medium=)`: density and velocity at each event's source depth (kept by `invert_git` from the table), `MediumConstants` without a medium or a depth, the choice reported per event; used for `m0`, the known-Mw offset and `fixed_mw` | James, on the plateau version: "If we have a velocity/density model then source depth variation makes sense. If not, then constant." |
 | Reference checks | a reference station the table never has is refused; a sum over different stations at different frequencies is warned of, with the count per frequency | review of #76 |
 | Attenuation | `fit_attenuation`: $G(R)$ as power laws joined at given hinges, one $1/Q$ per frequency; a free $G$ per node trades off exactly with $Q \propto f$ | suggested on request (parametric paths), built as a second step |
 | 2D/3D | `field_lengths`: a field on cells added along each path, its path-weighted mean held at zero, with a damping or covariance prior | the request |
@@ -229,9 +235,10 @@ Events with $f_c$ below the band (40 events up to Mw 5.8 local and 6.8
 regional, seeds 0 and 1): with their Mw fixed, their corners come back
 within 0.011 in $\log_{10}$.
 
-With $K$ from a layered medium at each source (local network, 40 events,
-seed 0), one default $K$ leaves Mw after the offset 0.105 rms over the
-events with their plateau in the band, against 0.021 with the medium.
+With density and velocity from a layered medium at each event's source
+depth (local network, 40 events, seed 0), the default `MediumConstants`
+leave Mw after the offset 0.105 rms over the events with their plateau in
+the band, against 0.021 with the medium.
 
 Constrained steps are solved in the hard constraints' null space. Solved
 through the normal matrix, a constraint beside data rows of order $10^3$

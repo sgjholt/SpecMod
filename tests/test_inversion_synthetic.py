@@ -2,7 +2,7 @@
 
 The model in every test here is the plateau equation
 
-    log10 Ω_ij = log10 M0_i - log10 K_i + g(R_ij) + S_j
+    log10 Ω_ij = log10 M0_i - log10(4π rho_i beta_i³ R0 / (R_θφ F)) + g(R_ij) + S_j
 
 with g = log10 G(R) at distance nodes and S_j a site term per station, the
 site terms summing to zero and a few events of known Mw fixing the level.
@@ -512,7 +512,7 @@ class TestSpreadingByGroup:
 
 class TestPerGroupSitesAndConstants:
     """Options for a spreading_by group that is a phase: its own site terms, and
-    its own moment constant K."""
+    its own moment conversion constant."""
 
     def test_site_terms_per_group_each_sum_to_zero(self) -> None:
         """site_by_group=True: one site block per phase, each summing to zero over
@@ -557,10 +557,11 @@ class TestPerGroupSitesAndConstants:
             )
 
     def test_a_group_takes_its_own_constants(self) -> None:
-        """group_constants gives the P rows K from P-wave constants (velocity
-        6,000 m/s, radiation 0.52) while the S rows keep the default; log10 K
-        differs between them by the constants' ratio."""
-        from specmod.inversion.plateau import _log10_k  # noqa: PLC0415
+        """group_constants gives the P rows a moment conversion constant from
+        P-wave constants (velocity 6,000 m/s, radiation 0.52) while the S rows
+        keep the default; its log10 differs between them by the constants'
+        ratio."""
+        from specmod.inversion.plateau import _log10_conversion  # noqa: PLC0415
         from specmod.magnitude import MediumConstants  # noqa: PLC0415
 
         case = regional_network(0, n_events=20, phases=True)
@@ -572,10 +573,10 @@ class TestPerGroupSitesAndConstants:
             spreading_by="phase",
             group_constants={"P": p_wave},
         )
-        k = problem.data["log10_k"]
+        k = problem.data["log10_conversion"]
         p = (rows["phase"] == "P").to_numpy()
-        assert k[p] == pytest.approx(np.full(p.sum(), _log10_k(p_wave)))
-        assert k[~p] == pytest.approx(np.full((~p).sum(), _log10_k(None)))
+        assert k[p] == pytest.approx(np.full(p.sum(), _log10_conversion(p_wave)))
+        assert k[~p] == pytest.approx(np.full((~p).sum(), _log10_conversion(None)))
         with pytest.raises(KeyError, match="Lg"):
             plateau_problem(
                 case.table,

@@ -36,9 +36,16 @@ A `Problem` takes:
 
 `params[name]` and `data[column]` are JAX arrays, so a term uses
 `jax.numpy`. This block makes synthetic plateaus for 40 events at 12
-stations, $\log_{10}\Omega = \log_{10} M_0 - \log_{10} K + g(R) + S$, and
-writes that model term by term. $K$ is the moment of a 1 m s plateau at 1 km,
-from `seismic_moment`:
+stations,
+
+$$\log_{10}\Omega = \log_{10} M_0 - \log_{10}\frac{4\pi\rho\beta^3 R_0}{R_{\theta\phi} F} + g(R) + S,$$
+
+and writes that model term by term. The subtracted factor, the moment
+conversion constant, comes from $M_0 = 4\pi\rho\beta^3 R\,\Omega_0/(R_{\theta\phi} F)$
+at $R = R_0 = 1$ km: $\rho$ and $\beta$ are the density and shear velocity at
+the source, $R$ the distance, $\Omega_0$ the plateau there, $R_{\theta\phi}$
+the average radiation pattern and $F$ the free-surface factor. It is
+`seismic_moment` of a 1 m s plateau at 1 km:
 
 ```python
 import jax.numpy as jnp
@@ -49,7 +56,7 @@ from specmod.inversion import Problem, Term, hard, soft
 from specmod.inversion.terms import codes, interpolated, roughness
 from specmod.magnitude import seismic_moment
 
-log10_k = float(np.log10(seismic_moment([1.0], [1.0]))[0])
+log10_conversion = float(np.log10(seismic_moment([1.0], [1.0]))[0])
 rng = np.random.default_rng(0)
 nodes = [1.0, 5.5, 8.0, 10.0, 13.0, 16.9, 22.0, 28.7, 37.3, 48.6, 63.3,
          82.3, 107.1, 139.4, 181.5, 236.2, 307.4, 400.0]
@@ -68,14 +75,14 @@ event, events = codes(table["event"])
 station, stations = codes(table["station"])
 table["llpsp"] = (
     true_m0[event]
-    - log10_k
+    - log10_conversion
     + np.interp(np.log10(table["rhyp"]), np.log10(nodes), true_g)
     + true_site[station]
     + rng.normal(0.0, 0.1, len(table))
 )
 
 terms = [
-    Term("source", lambda p, d: p["source"][d["event"]] - log10_k),
+    Term("source", lambda p, d: p["source"][d["event"]] - log10_conversion),
     Term("spreading", interpolated("spreading", nodes, "rhyp")),
     Term("site", lambda p, d: p["site"][d["station"]]),
 ]
@@ -283,13 +290,18 @@ print(free_line.solve("huber", NelderMead()).parameters)
 
 `invert_plateau(table, ...)` solves
 
-$$\log_{10}\Omega_{ij} = \log_{10} M_{0,i} - \log_{10} K_i + g(R_{ij}) + S_j$$
+$$\log_{10}\Omega_{ij} = \log_{10} M_{0,i} - \log_{10}\frac{4\pi\rho_i\beta_i^3 R_0}{R_{\theta\phi} F} + g(R_{ij}) + S_j$$
 
 for event moments, $g = \log_{10} G$ at distance nodes and a site term $S_j$
-per station. $K_i$ is the moment constant of
-[How a spectrum is processed, §9](processing.md#9-moment-and-magnitude):
-one value from `MediumConstants`, or each event's own from a layered medium at
-its source depth ([The medium at the source](processing.md#the-medium-at-the-source)).
+per station. The subtracted factor is the moment conversion constant of
+[How a spectrum is processed, §9](processing.md#9-moment-and-magnitude),
+from $M_0 = 4\pi\rho\beta^3 R\,\Omega_0/(R_{\theta\phi} F)$ at $R_0 = 1$ km:
+$\rho_i$ and $\beta_i$ are the density and shear velocity at event $i$'s
+source, $\Omega_0$ the plateau at distance $R$, $R_{\theta\phi}$ the average
+radiation pattern and $F$ the free-surface factor. $\rho$ and $\beta$ are one
+pair from `MediumConstants`, or the density and velocity at each event's
+source depth from a layered medium
+([The medium at the source](processing.md#the-medium-at-the-source)).
 The same code serves a local network and a regional one: distances come from
 the table, nodes follow the distances, and the smoothing range follows the
 data.
@@ -325,8 +337,8 @@ Keyword arguments:
 | `network_column`, `station_aliases` | `"network"`, `None` | the site labels ([Site labels](#site-labels)) |
 | `spreading_by` | `None` | a column; one $g$ per value ([G(R) by phase or region](#gr-by-phase-or-region)) |
 | `site_by_group` | `False` | with `spreading_by`, site terms per group, each summing to zero over its own stations |
-| `group_constants`, `group_medium` | `None` | with `spreading_by`, group → `MediumConstants` or `LayeredMedium` for that group's $K$; other groups take `constants` and `medium` |
-| `constants` | `MediumConstants()` | $K$, and the radiation pattern, free surface and reference distance with `medium` |
+| `group_constants`, `group_medium` | `None` | with `spreading_by`, group → `MediumConstants` or `LayeredMedium` for that group's moment conversion constant; other groups take `constants` and `medium` |
+| `constants` | `MediumConstants()` | density, shear velocity, radiation pattern and free-surface factor of the moment conversion constant; with `medium`, the radiation pattern, free surface and reference distance |
 | `medium`, `depth_column` | `None`, `"depth_km"` | a `LayeredMedium` giving density and velocity at each event's depth; an event without a depth takes `constants` |
 | `terms`, `constraints` | none | added to the built-in ones |
 | `misfit`, `algorithm` | `"least_squares"`, `"direct"` | passed to `solve` ([Misfit and algorithm](#misfit-and-algorithm)), for the L-curve scan too |
@@ -365,8 +377,8 @@ print(result.events.head())
 `result.spreading` has `distance_km`, `log10_g` and `stderr`;
 `result.sites` has `station` (the site label), `correction`, `stderr` and
 `n`; `result.events` has `event`, `log10_m0`, `mw`, `stderr` (of
-$\log_{10} M_0$), `mw_stderr`, `n` and `medium`, where that event's $K$ came
-from. `result.observations` has each row's `residual` and `sigma`.
+$\log_{10} M_0$), `mw_stderr`, `n` and `medium`, where that event's density and
+velocity came from. `result.observations` has each row's `residual` and `sigma`.
 
 Against the truth, for the events not given as known:
 
@@ -719,10 +731,11 @@ group's level is fixed through events observed in another group or known
 Mw within it; a group tied to nothing is reported by the check before the
 solve.
 
-Every group's $K$ comes from `constants` and `medium`, which describe S
-waves (shear velocity, radiation pattern 0.55), unless `group_constants`
-or `group_medium` gives that group its own. With `constants` alone, the
-ratio of a P group's true $K$ to the S one is the same for every event, and
+Every group's moment conversion constant comes from `constants` and
+`medium`, which describe S waves (shear velocity, radiation pattern 0.55),
+unless `group_constants` or `group_medium` gives that group its own. With
+`constants` alone, the ratio of a P group's true constant to the S one is the
+same for every event, and
 goes into that group's level of $g$. With a layered `medium` the ratio
 changes with source depth, which one level cannot take up: give the P group
 its own `group_medium` (P velocities) and `group_constants` (P radiation
@@ -1032,8 +1045,9 @@ With `medium=` (a `LayeredMedium`), each event's constants are the medium's
 at its source depth, from `depths` (by default `result.depths`), the other
 fields from `constants`, as [`invert_plateau`](#spreading-and-site-terms-from-plateaus)
 takes them; an event without a depth keeps `constants`, and the table's
-`medium` column says which each event used. The same $K$ turns every moment
-into a level and back: `m0`, the known-Mw offset and `fixed_mw`.
+`medium` column says which each event used. The same density and velocity
+turn every moment into a level and back: `m0`, the known-Mw offset and
+`fixed_mw`.
 `attenuation` (from `fit_attenuation`, below) first removes the anelastic
 decay over the reference distance, which otherwise acts as a small kappa.
 
@@ -1180,16 +1194,19 @@ print(f"true falloff 2.5, gamma 2: {error.mean():+.3f} mean, {np.sqrt(np.mean(er
 
 ### Source depth and the medium
 
-$K = 4\pi\rho\beta^3 R_0/(R_\theta F)$ changes with the medium at the
-source. On the local network with each source's $K$ from a layered medium
-(shear velocity 2.8, 3.4 and 3.8 km/s and density 2,500, 2,700 and
-2,850 kg/m³ in layers from 0, 5 and 10 km; 40 events up to Mw 5.8, seed 0),
-one default $K$ moves each Mw by $\tfrac23(\log_{10} K - \log_{10} K_\text{depth})$,
--0.087 to +0.216 here. The known-Mw offset takes out only the mean: over the
-events with their plateau in the band, Mw after the offset is 0.105 rms with
-one $K$ and 0.021 with the medium. With Mw fixed for the events whose corner
-is below the band, their corners come back within 0.017 in $\log_{10}$ with
-the medium and -0.031 to +0.213 off with one $K$.
+The moment conversion constant, $4\pi\rho\beta^3 R_0/(R_{\theta\phi} F)$,
+changes with the density $\rho$ and shear velocity $\beta$ at the source. On
+the local network with the density and velocity at each event's source depth
+from a layered medium (shear velocity 2.8, 3.4 and 3.8 km/s and density
+2,500, 2,700 and 2,850 kg/m³ in layers from 0, 5 and 10 km; 40 events up to
+Mw 5.8, seed 0), the default `MediumConstants` (2,700 kg/m³, 3.5 km/s) move
+each Mw by $\tfrac23\log_{10}(\rho_0\beta_0^3/\rho\beta^3)$, with $\rho_0$ and
+$\beta_0$ the defaults and $\rho$, $\beta$ at the source: -0.087 to +0.216
+here. The known-Mw offset takes out only the mean: over the events with their
+plateau in the band, Mw after the offset is 0.105 rms with the defaults and
+0.021 with the medium. With Mw fixed for the events whose corner is below the
+band, their corners come back within 0.017 in $\log_{10}$ with the medium and
+-0.031 to +0.213 off with the defaults.
 
 ```python
 from specmod.magnitude import LayeredMedium
@@ -1321,7 +1338,7 @@ for i in range(250):
         rows.append({"event": f"ev{i:03d}", "station": codes_s[j], "rhyp": r, "j": j, "i": i})
 synthetic = pd.DataFrame(rows)
 synthetic["llpsp"] = (
-    1.5 * mw_true[synthetic["i"]] + 9.1 - log10_k
+    1.5 * mw_true[synthetic["i"]] + 9.1 - log10_conversion
     + np.interp(np.log10(synthetic["rhyp"]), np.log10(magna_nodes), published_g["G(Rn)"])
     + site[synthetic["j"]]
     + rng.normal(0.0, 0.2, len(synthetic))
