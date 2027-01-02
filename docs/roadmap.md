@@ -170,9 +170,7 @@ not vote in the event value. `fit_spectra` logs a warning for each, with the
 `set_bounds` call that opens the search space, and `near_bounds()` returns the
 list.
 
-## In progress — not yet released
-
-Merged on `main`, and it will name its version when a release goes out.
+## Shipped in v0.9.0
 
 ### Spectrum selection and windows read the configuration
 
