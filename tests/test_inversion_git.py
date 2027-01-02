@@ -36,11 +36,13 @@ from specmod.inversion.git import (
     git_problem,
     invert_git,
 )
+from specmod.inversion.plateau import _log10_k
 from specmod.inversion.synthetic import (
     SyntheticSpectra,
     local_spectra,
     regional_spectra,
 )
+from specmod.magnitude import LayeredMedium, source_constants
 
 
 def _spreading(case: SyntheticSpectra):  # type: ignore[no-untyped-def]
@@ -484,6 +486,117 @@ class TestFixedMagnitude:
                 fixed_mw={"nothing": 6.0},
                 attenuation=attenuation,
             )
+
+
+#: A layered medium across the local sources' 2 to 15 km: K = 4 pi rho beta^3
+#: R0 / (R F) changes by 0.46 in log10 from the top layer to the third.
+LAYERS = LayeredMedium(
+    tops_km=(0.0, 5.0, 10.0, 20.0),
+    velocity=(2800.0, 3400.0, 3800.0, 4000.0),
+    density=(2500.0, 2700.0, 2850.0, 2900.0),
+    name="layers",
+)
+
+
+@pytest.fixture(scope="module")
+def layered():  # type: ignore[no-untyped-def]
+    """The local network, 40 events up to Mw 5.8, each source's K from
+    LAYERS at its depth; fitted with LAYERS and with the one default K."""
+    case = local_spectra(0, n_events=40, mw=(1.5, 5.8), medium=LAYERS)
+    result = invert_git(case.table, site_reference=case.reference_sites())
+    attenuation = fit_attenuation(
+        result, velocity_km_s=case.velocity_km_s, hinges_km=[40.0, 70.0]
+    )
+    common = {
+        "spreading": _spreading(case),
+        "known_mw": case.known_mw,
+        "attenuation": attenuation,
+    }
+    with_medium = fit_sources(result, medium=LAYERS, **common)
+    one_k = fit_sources(result, **common)
+    return case, result, common, with_medium, one_k
+
+
+def _in_band(fit, case: SyntheticSpectra) -> pd.DataFrame:  # type: ignore[no-untyped-def]
+    """Mw errors of the events whose true corner is at least twice the lowest
+    frequency: their plateau is in the band, so a free fit sets their level.
+    Larger events need fixed_mw (TestFixedMagnitude)."""
+    errors = _mw_fc_errors(fit, case)
+    both = fit.table.merge(case.events, on="event", suffixes=("", "_true"))
+    return errors[(both["fc_true"] >= 2 * case.frequencies.min()).to_numpy()]
+
+
+def _one_k_error(case: SyntheticSpectra, events: pd.Series) -> np.ndarray:
+    """What one default K does to Mw: 2/3 (log10 K - log10 K at depth)."""
+    depth = case.events.set_index("event").loc[events, "depth_km"]
+    return np.array(
+        [
+            (2.0 / 3.0)
+            * (_log10_k(None) - _log10_k(source_constants(LAYERS, float(d))[0]))
+            for d in depth
+        ]
+    )
+
+
+class TestSourceMedium:
+    """``medium`` gives each event K at its source depth (the depths kept by
+    invert_git from the table), as invert_plateau does. Mw checks are over
+    the events with their plateau in the band."""
+
+    def test_mw_comes_back_with_the_medium(self, layered) -> None:  # type: ignore[no-untyped-def]
+        """Mw within 0.05 rms (0.025 measured over 26 events), 0.04 after the
+        known-Mw offset (0.021)."""
+        case, _, _, fit, _ = layered
+        assert fit.table["medium"].str.startswith("layers at ").all()
+        errors = _in_band(fit, case)
+        assert np.sqrt((errors["mw"] ** 2).mean()) < 0.05
+        assert np.sqrt((errors["calibrated"] ** 2).mean()) < 0.04
+
+    def test_one_k_is_off_by_the_medium(self, layered) -> None:  # type: ignore[no-untyped-def]
+        """With one K each Mw moves by exactly 2/3 (log10 K - log10 K at
+        depth), -0.087 to +0.216 here; the known-Mw offset takes out only
+        the mean, leaving rms 0.105 against 0.021 with the medium."""
+        case, _, _, fit, one_k = layered
+        assert (one_k.table["medium"] == "constant").all()
+        both = one_k.table.merge(fit.table, on="event", suffixes=("", "_medium"))
+        expected = _one_k_error(case, both["event"])
+        np.testing.assert_allclose(both["mw"] - both["mw_medium"], expected, atol=1e-9)
+        assert np.ptp(expected) > 0.25
+        medium_rms = np.sqrt((_in_band(fit, case)["calibrated"] ** 2).mean())
+        one_rms = np.sqrt((_in_band(one_k, case)["calibrated"] ** 2).mean())
+        assert one_rms > 3 * medium_rms
+
+    def test_fixed_mw_uses_the_medium(self, layered) -> None:  # type: ignore[no-untyped-def]
+        """The fixed moment goes to a level through the event's own K: the
+        fixed events' corners within 0.03 (0.017 measured); with one K,
+        -0.031 to +0.213."""
+        case, result, common, _, _ = layered
+        below = case.events[case.events["fc"] < case.frequencies.min()]
+        fixed = dict(zip(below["event"], below["mw"], strict=True))
+        for kw, limit in (({"medium": LAYERS}, 0.03), ({}, None)):
+            fit = fit_sources(result, fixed_mw=fixed, **common, **kw)
+            both = fit.table.merge(case.events, on="event", suffixes=("", "_true"))
+            held = both[both["mw_fixed"]]
+            error = np.abs(np.log10(held["fc"] / held["fc_true"]))
+            if limit is None:
+                assert error.max() > 0.1
+            else:
+                assert error.max() < limit
+
+    def test_an_event_without_a_depth_keeps_the_constants(self, layered) -> None:  # type: ignore[no-untyped-def]
+        _, result, common, fit, one_k = layered
+        event = fit.table["event"].iloc[0]
+        depths = {e: d for e, d in result.depths.items() if e != event}
+        partial = fit_sources(result, medium=LAYERS, depths=depths, **common)
+        table = partial.table.set_index("event")
+        assert table.loc[event, "medium"] == "constant (no source depth)"
+        reference = one_k.table.set_index("event").loc[event, "mw"]
+        assert table.loc[event, "mw"] == pytest.approx(reference)
+
+    def test_a_medium_without_depths_is_refused(self, layered) -> None:  # type: ignore[no-untyped-def]
+        _, result, common, _, _ = layered
+        with pytest.raises(ValueError, match="no event has a source depth"):
+            fit_sources(result, medium=LAYERS, depths={}, **common)
 
 
 class TestFrequencyChecks:

@@ -40,7 +40,12 @@ import jax.numpy as jnp
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from ..magnitude import MediumConstants, seismic_moment
+from ..magnitude import (
+    LayeredMedium,
+    MediumConstants,
+    seismic_moment,
+    source_constants,
+)
 from .core import (
     Constraint,
     Problem,
@@ -300,6 +305,8 @@ class GeneralisedInversion:
     ``value`` and ``stderr``. Only solved frequencies have rows. The source
     spectra are at ``reference_km``, where the path is 1.
     ``site_reference`` says what fixed the site level at each frequency.
+    ``depths`` is each event's source depth in km, from the table's depth
+    column where it has one, for :func:`fit_sources` with a medium.
     """
 
     frequencies: Any
@@ -313,6 +320,7 @@ class GeneralisedInversion:
     l_curve: LCurve | None = None
     field: Any = None
     solutions: Mapping[float, Solution] = dataclass_field(default_factory=dict)
+    depths: Mapping[Hashable, float] = dataclass_field(default_factory=dict)
 
     def source_spectrum(self, event: Hashable) -> Any:
         """``frequency``, ``log10_e`` and ``stderr`` for one event."""
@@ -537,6 +545,7 @@ def invert_git(
     reference_records: int = 20,
     site_reference: SiteReference = "sum",
     min_records: int = 10,
+    depth_column: str = "depth_km",
     misfit: Misfit | str = "least_squares",
     algorithm: Algorithm | str = "direct",
     **options: Any,
@@ -560,7 +569,8 @@ def invert_git(
     holds it at every frequency; with the default integral form one factor
     means the same smoothness at each. ``misfit`` and ``algorithm`` go to
     :meth:`~specmod.inversion.Problem.solve`; the other options are
-    :func:`git_problem`'s keywords.
+    :func:`git_problem`'s keywords. Each event's source depth is kept from
+    ``depth_column`` where the table has it, as ``result.depths``.
     """
     import pandas as pd  # noqa: PLC0415
 
@@ -673,7 +683,16 @@ def invert_git(
         if fields
         else None,
         solutions=solutions,
+        depths=_depths(table, event_column, depth_column),
     )
+
+
+def _depths(table: Any, event_column: str, depth_column: str) -> dict[Hashable, float]:
+    """Each event's source depth, where the table has a finite one."""
+    if depth_column not in table.columns:
+        return {}
+    first = table.groupby(event_column)[depth_column].first()
+    return {e: float(d) for e, d in first.items() if np.isfinite(d)}
 
 
 def _scan(
@@ -950,6 +969,31 @@ def _log10_k_reference(
     return float(np.log10(unit[0]))
 
 
+def _event_k(
+    events: Sequence[Hashable],
+    reference_km: float,
+    *,
+    constants: MediumConstants | None,
+    medium: LayeredMedium | None,
+    depths: Mapping[Hashable, float],
+    spreading: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
+) -> tuple[dict[Hashable, float], dict[Hashable, str]]:
+    """Each event's ``log10 M0`` of a unit level at the reference distance,
+    with the constants at its source depth, and where they came from."""
+    if medium is not None and not depths:
+        raise ValueError(
+            "a medium was given but no event has a source depth: pass depths, "
+            "or give invert_git a table with a depth column"
+        )
+    log_k: dict[Hashable, float] = {}
+    labels: dict[Hashable, str] = {}
+    for event in events:
+        depth = depths.get(event) if medium is not None else None
+        at_source, labels[event] = source_constants(medium, depth, fallback=constants)
+        log_k[event] = _log10_k_reference(reference_km, at_source, spreading)
+    return log_k, labels
+
+
 def _plateau_in_band(fit: Mapping[str, Any]) -> bool:
     if fit["status"] == "resolved":
         corner = fit["log_fc"]
@@ -964,7 +1008,7 @@ def _offset(
     levels: Mapping[Hashable, float],
     fits: Mapping[Hashable, Mapping[str, Any]],
     known_mw: Mapping[Hashable, float],
-    log_k: float,
+    log_k: Mapping[Hashable, float],
 ) -> tuple[float, float, int]:
     """Mean and spread of known minus fitted ``log10 M0`` over the known
     events whose plateau is in the band and whose level was fitted."""
@@ -980,7 +1024,7 @@ def _offset(
     if not usable:
         return float("nan"), float("nan"), 0
     differences = np.array(
-        [1.5 * float(known_mw[e]) + 9.1 - (levels[e] + log_k) for e in usable]
+        [1.5 * float(known_mw[e]) + 9.1 - (levels[e] + log_k[e]) for e in usable]
     )
     spread = float(np.std(differences, ddof=1)) if len(usable) > 1 else float("nan")
     return float(np.mean(differences)), spread, len(usable)
@@ -1015,6 +1059,8 @@ def fit_sources(
     motion: Literal["displacement", "velocity", "acceleration"] = "displacement",
     gamma: float = 2.0,
     constants: MediumConstants | None = None,
+    medium: LayeredMedium | None = None,
+    depths: Mapping[Hashable, float] | None = None,
     spreading: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None = None,
     events: Sequence[Hashable] | None = None,
     frequency_range: FrequencyRange | None = None,
@@ -1035,7 +1081,13 @@ def fit_sources(
     by its standard error from the inversion. :math:`M_0` is
     ``seismic_moment(Omega, reference_km)`` with ``constants`` and
     ``spreading`` (by default ``1/R``): the source spectrum is at the
-    reference distance, so its level holds the spreading to it. The source
+    reference distance, so its level holds the spreading to it. With
+    ``medium``, each event's constants are the medium's at its source depth
+    (``depths``, by default ``result.depths``), the other fields from
+    ``constants``; an event without a depth keeps ``constants``, and without
+    a medium every event does. The table's ``medium`` column says which. The
+    same constants turn every moment into a level and back: ``m0``, the
+    known-Mw offset and ``fixed_mw``. The source
     spectrum also holds the anelastic decay over the reference distance;
     ``attenuation`` (from :func:`fit_attenuation`) removes it first.
 
@@ -1093,7 +1145,14 @@ def fit_sources(
         )
     shared = _uses_sum(result) if correction is None else bool(correction)
     power = MOTION_POWER[motion]
-    log_k = _log10_k_reference(result.reference_km, constants, spreading)
+    log_k, medium_labels = _event_k(
+        sorted(rows["event"].unique(), key=str),
+        result.reference_km,
+        constants=constants,
+        medium=medium,
+        depths=result.depths if depths is None else depths,
+        spreading=spreading,
+    )
     known = dict(known_mw or {})
     fixed = dict(fixed_mw or {})
     settings = {"gamma": gamma, "power": power, "shared": shared, "width": fc_interval}
@@ -1104,7 +1163,7 @@ def fit_sources(
         levels = {e: v["level"] for e, v in fits.items()}
         offset, _, n = _offset(levels, fits, known, log_k)
         shift = offset if n else 0.0
-        out = {e: (2.0 / 3.0) * (levels[e] + log_k + shift - 9.1) for e in fits}
+        out = {e: (2.0 / 3.0) * (levels[e] + log_k[e] + shift - 9.1) for e in fits}
         out.update({e: float(m) for e, m in known.items()})
         out.update({e: float(m) for e, m in fixed.items()})
         return out
@@ -1133,7 +1192,7 @@ def fit_sources(
                 "spectra's level differs from the true moments by an offset they "
                 "measure, and a fixed moment must be put on that level"
             )
-        levels = {e: 1.5 * float(m) + 9.1 - log_k - offset for e, m in fixed.items()}
+        levels = {e: 1.5 * float(m) + 9.1 - log_k[e] - offset for e, m in fixed.items()}
         fits, start_correction = _alternate(
             rows,
             frequency_code,
@@ -1164,6 +1223,7 @@ def fit_sources(
         shared=shared,
         levels=levels,
         log_k=log_k,
+        medium_labels=medium_labels,
         known_mw=known,
         fixed_mw=fixed,
     )
@@ -1315,7 +1375,8 @@ def _source_table(
     frequencies: Sequence[Hashable],
     shared: bool,
     levels: Mapping[Hashable, float],
-    log_k: float,
+    log_k: Mapping[Hashable, float],
+    medium_labels: Mapping[Hashable, str],
     known_mw: Mapping[Hashable, float],
     fixed_mw: Mapping[Hashable, float],
 ) -> SourceFit:
@@ -1343,10 +1404,11 @@ def _source_table(
                 "event": event,
                 "log10_omega": omega,
                 "log10_omega_stderr": level_err.get(event, nan),
-                "m0": 10.0 ** (omega + log_k),
-                "mw": (2.0 / 3.0) * (omega + log_k - 9.1),
+                "m0": 10.0 ** (omega + log_k[event]),
+                "mw": (2.0 / 3.0) * (omega + log_k[event] - 9.1),
                 "mw_stderr": (2.0 / 3.0) * level_err.get(event, nan),
                 "mw_fixed": event in levels,
+                "medium": medium_labels[event],
                 "fc": 10.0**log_fc,
                 "fc_stderr": 10.0**log_fc * math.log(10.0) * corner_err.get(event, nan),
                 "fc_lower": nan

@@ -407,6 +407,7 @@ class SyntheticSpectra:
     velocity_km_s: float
     known_mw: dict[str, float]
     falloff: float = 2.0
+    medium: LayeredMedium | None = None
 
     def quality(self, f: ArrayLike) -> NDArray[np.float64]:
         """:math:`Q(f) = Q_0 f^\\eta`."""
@@ -435,14 +436,14 @@ class SyntheticSpectra:
     def true_source(self, event: str, f: ArrayLike) -> NDArray[np.float64]:
         """The displacement source spectrum as the path and site leave it,
         ``log10 M0 - log10 K - log10(1 + (f / fc)^falloff)``, with ``K`` the moment
-        of a 1 m s plateau at 1 km under unit spreading."""
-        from .plateau import _log10_k  # noqa: PLC0415
-
+        of a 1 m s plateau at 1 km under unit spreading, at the event's source
+        depth in ``medium`` when there is one."""
         row = self.events.set_index("event").loc[event]
         freq = np.asarray(f, dtype=np.float64)
+        log10_k = _log10_k(np.array([float(row["depth_km"])]), None, self.medium)[0]
         return np.asarray(
             np.log10(row["m0"])
-            - _log10_k(None)
+            - log10_k
             - np.log10(1 + (freq / row["fc"]) ** self.falloff)
         )
 
@@ -483,6 +484,7 @@ def synthetic_spectra(
     snr: float = 3.0,
     known_mw: dict[str, float] | None = None,
     falloff: float = 2.0,
+    medium: LayeredMedium | None = None,
     seed: int | None = None,
 ) -> SyntheticSpectra:
     """Spectral amplitudes for every event-station pair at every frequency.
@@ -494,7 +496,9 @@ def synthetic_spectra(
     ``log10``, plus Gaussian noise of standard deviation ``noise``. A record
     is kept at a frequency where its true amplitude is at least ``snr``
     times ``10**noise_level(f)``. The source spectra fall off as
-    ``f^-falloff`` above the corner (2 for Brune).
+    ``f^-falloff`` above the corner (2 for Brune). With ``medium``, each
+    source's :math:`K` is the medium's at its depth; otherwise the
+    :class:`~specmod.magnitude.MediumConstants` defaults.
     """
     import pandas as pd  # noqa: PLC0415
 
@@ -521,10 +525,9 @@ def synthetic_spectra(
         velocity_km_s=velocity_km_s,
         known_mw=dict(known_mw or {}),
         falloff=falloff,
+        medium=medium,
     )
-    from .plateau import _log10_k  # noqa: PLC0415
-
-    log10_k = _log10_k(None)
+    log10_k = _log10_k(pairs["depth_km"].to_numpy(dtype=np.float64), None, medium)
     frames = []
     for f in freqs:
         source = (
@@ -569,6 +572,7 @@ def synthetic_spectra(
         velocity_km_s=velocity_km_s,
         known_mw=truth.known_mw,
         falloff=falloff,
+        medium=medium,
     )
 
 
@@ -602,6 +606,7 @@ def local_spectra(
     n_events: int = 80,
     falloff: float = 2.0,
     mw: tuple[float, float] = (1.5, 3.5),
+    medium: LayeredMedium | None = None,
 ) -> SyntheticSpectra:
     """A local network's spectra: the stations of :func:`local_network`,
     events of Mw 1.5 to 3.5 (``mw``) within 40 km, 14 frequencies from 0.5 to 25 Hz.
@@ -613,7 +618,8 @@ def local_spectra(
     frequencies follow a 3 MPa Brune stress drop, scattered by 0.2 in
     ``log10``. Noise 0.1; a record is dropped at a frequency where it is
     within a factor 3 of the noise. ``falloff`` is the source spectra's
-    high-frequency falloff, 2 for Brune.
+    high-frequency falloff, 2 for Brune. ``medium`` gives each source's
+    :math:`K` at its depth, as in :func:`synthetic_spectra`.
     """
     rng = np.random.default_rng(seed)
     centre = (10.0, 45.0)
@@ -636,6 +642,7 @@ def local_spectra(
         noise_level=lambda f: -8.3 - 1.0 * np.log10(f),
         known_mw=_known(events, 6),
         falloff=falloff,
+        medium=medium,
         seed=seed + 1,
     )
 
@@ -646,6 +653,7 @@ def regional_spectra(
     n_events: int = 60,
     falloff: float = 2.0,
     mw: tuple[float, float] = (3.0, 5.5),
+    medium: LayeredMedium | None = None,
 ) -> SyntheticSpectra:
     """A regional network's spectra: the stations of :func:`regional_network`,
     events of Mw 3 to 5.5 (``mw``) within 400 km, 12 frequencies from 0.2 to 10 Hz.
@@ -685,5 +693,6 @@ def regional_spectra(
         noise_level=lambda f: -9.6 - 1.0 * np.log10(f),
         known_mw=_known(events, 8),
         falloff=falloff,
+        medium=medium,
         seed=seed + 1,
     )

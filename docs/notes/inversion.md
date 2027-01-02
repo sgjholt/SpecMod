@@ -201,6 +201,7 @@ SpecMod.
 | Known Mw | the mean of known minus fitted $\log_{10} M_0$ over the known events whose plateau lies in the band (corner, or its lower limit, at least twice the lowest fitted frequency), reported and applied as `mw_calibrated`; it ties only the long-period level. Morasca *et al.* (2025) apply known Mw the same way, as one average offset after the inversion | suggested on request, built. With the correction, Mw before the offset sits 0.021 to 0.059 low on the synthetics, and within 0.004 after it |
 | Fixed Mw | `fixed_mw`: the event's level held at its moment shifted by the known-Mw offset, its corner the only free value; refused without known events whose plateau is in the band | the request, after Morasca *et al.* (2025), who fix Mw above 5.5 where $f_c$ is below the band. The offset matters: ignored under a sum reference, the fixed events' corners come out 0.03 to 0.05 low |
 | Fit band | `frequency_range`: one range, a range per event, or a function of Mw | the request, after Morasca *et al.* (2025) |
+| $K$ per event | `fit_sources(medium=)`: $K$ at each event's source depth (kept by `invert_git` from the table), constants without a medium or a depth, the choice reported per event; used for `m0`, the known-Mw offset and `fixed_mw` | James, on the plateau version: "If we have a velocity/density model then source depth variation makes sense. If not, then constant." |
 | Reference checks | a reference station the table never has is refused; a sum over different stations at different frequencies is warned of, with the count per frequency | review of #76 |
 | Attenuation | `fit_attenuation`: $G(R)$ as power laws joined at given hinges, one $1/Q$ per frequency; a free $G$ per node trades off exactly with $Q \propto f$ | suggested on request (parametric paths), built as a second step |
 | 2D/3D | `field_lengths`: a field on cells added along each path, its path-weighted mean held at zero, with a damping or covariance prior | the request |
@@ -227,6 +228,10 @@ reaches 0.156.
 Events with $f_c$ below the band (40 events up to Mw 5.8 local and 6.8
 regional, seeds 0 and 1): with their Mw fixed, their corners come back
 within 0.011 in $\log_{10}$.
+
+With $K$ from a layered medium at each source (local network, 40 events,
+seed 0), one default $K$ leaves Mw after the offset 0.105 rms over the
+events with their plateau in the band, against 0.021 with the medium.
 
 Constrained steps are solved in the hard constraints' null space. Solved
 through the normal matrix, a constraint beside data rows of order $10^3$

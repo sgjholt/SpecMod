@@ -966,6 +966,7 @@ corner frequency](#moment-magnitude-and-corner-frequency)).
 | `frequency` | Hz; the rows at one frequency are that frequency's problem | `frequency_column` |
 | `log10_amplitude` | $\log_{10}$ spectral amplitude | `amplitude_column` |
 | a sigma column | optional, as for plateaus ([Plateau errors](#plateau-errors)) | `sigma_column` |
+| `depth_km` | optional: source depth, km, kept as `result.depths` for `fit_sources(medium=)` | `depth_column` |
 
 Records that fail a signal-to-noise test at a frequency are simply absent
 from it, so each frequency has its own records. Before solving a frequency,
@@ -1027,6 +1028,12 @@ to every event's source spectrum, weighted by its standard errors: `motion`
 sets $n$ (0 for displacement) and `gamma` is 2. $M_0$ is
 `seismic_moment(Omega, reference_km)` with `constants` and `spreading`
 (default $1/R$), since the source spectrum is at the reference distance.
+With `medium=` (a `LayeredMedium`), each event's constants are the medium's
+at its source depth, from `depths` (by default `result.depths`), the other
+fields from `constants`, as [`invert_plateau`](#spreading-and-site-terms-from-plateaus)
+takes them; an event without a depth keeps `constants`, and the table's
+`medium` column says which each event used. The same $K$ turns every moment
+into a level and back: `m0`, the known-Mw offset and `fixed_mw`.
 `attenuation` (from `fit_attenuation`, below) first removes the anelastic
 decay over the reference distance, which otherwise acts as a small kappa.
 
@@ -1045,7 +1052,7 @@ standard errors) in $\chi^2$ of the best:
 | `"unresolved"` | open both ways | `nan` | `nan` |
 
 `fit.table` has `event`, `log10_omega`, `m0`, `mw` with `mw_stderr`,
-`mw_fixed`, `fc` with `fc_stderr`, `fc_lower`, `fc_upper`, `fc_status`,
+`mw_fixed`, `medium`, `fc` with `fc_stderr`, `fc_lower`, `fc_upper`, `fc_status`,
 `frequencies` (the number fitted) and `misfit`.
 
 `frequency_range` limits the frequencies each event is fitted over: one
@@ -1169,6 +1176,45 @@ steep_fit = fit_sources(
 both = steep_fit.table.merge(steep.events, on="event", suffixes=("", "_true"))
 error = np.log10(both["fc"] / both["fc_true"])
 print(f"true falloff 2.5, gamma 2: {error.mean():+.3f} mean, {np.sqrt(np.mean(error**2)):.3f} rms")
+```
+
+### Source depth and the medium
+
+$K = 4\pi\rho\beta^3 R_0/(R_\theta F)$ changes with the medium at the
+source. On the local network with each source's $K$ from a layered medium
+(shear velocity 2.8, 3.4 and 3.8 km/s and density 2,500, 2,700 and
+2,850 kg/m³ in layers from 0, 5 and 10 km; 40 events up to Mw 5.8, seed 0),
+one default $K$ moves each Mw by $\tfrac23(\log_{10} K - \log_{10} K_\text{depth})$,
+-0.087 to +0.216 here. The known-Mw offset takes out only the mean: over the
+events with their plateau in the band, Mw after the offset is 0.105 rms with
+one $K$ and 0.021 with the medium. With Mw fixed for the events whose corner
+is below the band, their corners come back within 0.017 in $\log_{10}$ with
+the medium and -0.031 to +0.213 off with one $K$.
+
+```python
+from specmod.magnitude import LayeredMedium
+
+layers = LayeredMedium(
+    tops_km=(0.0, 5.0, 10.0, 20.0),
+    velocity=(2800.0, 3400.0, 3800.0, 4000.0),
+    density=(2500.0, 2700.0, 2850.0, 2900.0),
+    name="layers",
+)
+deep = local_spectra(0, n_events=40, mw=(1.5, 5.8), medium=layers)
+deep_git = invert_git(deep.table, site_reference=deep.reference_sites())
+deep_attenuation = fit_attenuation(deep_git, velocity_km_s=deep.velocity_km_s, hinges_km=[40.0, 70.0])
+for kw in ({"medium": layers}, {}):
+    deep_fit = fit_sources(
+        deep_git,
+        spreading=lambda r: 10 ** deep.log10_g(np.asarray(r)),
+        known_mw=deep.known_mw,
+        attenuation=deep_attenuation,
+        **kw,
+    )
+    both = deep_fit.table.merge(deep.events, on="event", suffixes=("", "_true"))
+    in_band = both[both["fc_true"] >= 2 * deep.frequencies.min()]
+    error = in_band["mw_calibrated"] - in_band["mw_true"]
+    print(f"{deep_fit.table['medium'].iloc[0]}: Mw after the offset {np.sqrt(np.mean(error**2)):.3f} rms")
 ```
 
 ### Large events: fixed magnitude
