@@ -137,8 +137,8 @@ class TestLocalNetwork:
 
     def test_mw_and_fc_come_back_within_their_errors(self, local) -> None:  # type: ignore[no-untyped-def]
         """Brune fits to the source spectra give Mw within 0.02 rms (0.008) and
-        fc within 0.09 in log10 (0.043). The errors over their standard errors
-        spread by 0.65 and 0.71: the error bars cover the errors, a little
+        fc within 0.09 in log10 (0.037). The errors over their standard errors
+        spread by 0.66 and 0.70: the error bars cover the errors, a little
         wide."""
         case, *_, sources = local
         errors = _mw_fc_errors(sources, case)
@@ -195,27 +195,123 @@ class TestRegionalNetwork:
 
 
 class TestSiteReference:
-    """What fixes the level between source and site."""
+    """What fixes the level between source and site, and what reaches the
+    source spectra from it."""
 
-    def test_sum_to_zero_moves_the_mean_site_into_the_sources(self, local) -> None:  # type: ignore[no-untyped-def]
-        """With the site terms summing to zero, the mean site response goes into
-        every source spectrum. Its kappa (0.0245 s on average here) steepens
-        them, and the fitted fc come out 0.37 low in log10 (a factor 2.3),
-        against 0.02 with the rock references. Recorded: more than 0.25 low."""
-        case, reference_result, attenuation, _ = local
-        summed = invert_git(
+    @pytest.fixture(scope="class")
+    def summed(self, local):  # type: ignore[no-untyped-def]
+        case, reference_result, *_ = local
+        return case, invert_git(
             case.table, site_reference="sum", smoothing=reference_result.smoothing
         )
-        assert set(summed.site_reference.values()) == {"mean of all 25 site terms = 0"}
-        fit = fit_sources(summed, spreading=_spreading(case), attenuation=attenuation)
+
+    def test_sum_to_zero_puts_the_mean_kappa_into_fc(self, summed) -> None:  # type: ignore[no-untyped-def]
+        """With the site terms summing to zero, the mean site response goes into
+        every source spectrum. Its kappa (0.0245 s on average here) steepens
+        them: without the shared correction, fc comes out 0.38 low in log10.
+        Recorded: more than 0.25 low."""
+        case, result = summed
+        assert set(result.site_reference.values()) == {"mean of all 25 site terms = 0"}
+        fit = fit_sources(result, spreading=_spreading(case), correction=False)
+        assert fit.correction is None
         errors = _mw_fc_errors(fit, case)
         assert errors["log_fc"].mean() < -0.25
+
+    def test_the_shared_correction_takes_it_out(self, summed) -> None:  # type: ignore[no-untyped-def]
+        """c(f), one value per frequency shared by every event and 0 at the
+        lowest, on by default after a sum reference: fc within 0.05 on average
+        and 0.06 rms (0.002 and 0.025 measured), error bars matching (spread
+        0.99). Mw sits 0.016 low before the known-Mw offset and 0.003 high
+        after it."""
+        case, result = summed
+        fit = fit_sources(result, spreading=_spreading(case), known_mw=case.known_mw)
+        errors = _mw_fc_errors(fit, case)
+        assert abs(errors["log_fc"].mean()) < 0.05
+        assert np.sqrt(np.mean(errors["log_fc"] ** 2)) < 0.06
+        assert 0.5 < errors["log_fc_z"].std() < 1.5
+        assert abs(errors["calibrated"].mean()) < 0.02
+        correction = fit.correction
+        assert correction["c"].iloc[0] == 0.0
+        assert np.isfinite(correction["stderr"].iloc[1:]).all()
+        # The correction holds the sites' mean kappa: it falls with frequency.
+        assert correction["c"].iloc[-1] < -0.3
+
+    def test_the_correction_needs_events_of_different_sizes(self, summed) -> None:  # type: ignore[no-untyped-def]
+        """Two events cannot fix a shared c(f) against their own corners: refused,
+        naming why."""
+        _, result = summed
+        with pytest.raises(ValueError, match="different corner frequencies"):
+            fit_sources(result, events=["ev000", "ev001"])
 
     def test_each_frequency_reports_its_reference(self, local) -> None:  # type: ignore[no-untyped-def]
         _, result, *_ = local
         assert set(result.site_reference.values()) == {
             "mean over 3 reference stations of (site - known) = 0"
         }
+        assert (result.frequencies["reference_stations"] == 3).all()
+
+    def test_a_reference_station_not_in_the_table_is_refused(self, local) -> None:  # type: ignore[no-untyped-def]
+        case, *_ = local
+        with pytest.raises(ValueError, match="not in the table at any frequency"):
+            invert_git(case.table, site_reference={"XX.NOPE": 0.0}, smoothing=0.02)
+
+    def test_a_sum_over_changing_stations_is_reported(self) -> None:
+        """A station missing at some frequencies changes what the sum averages
+        over: a warning, and the count per frequency. LB.S01 is dropped above
+        5 Hz; the signal-to-noise cut drops others here and there."""
+        case = local_spectra(0, n_events=20)
+        table = case.table
+        label = table["network"] + "." + table["station"]
+        gone = (label == "LB.S01") & (table["frequency"] > 5.0)
+        with pytest.warns(UserWarning, match="different stations at different"):
+            result = invert_git(table[~gone], smoothing=0.02)
+        counts = result.frequencies.set_index("frequency")["reference_stations"]
+        assert counts[counts.index > 5.0].max() <= 24
+        assert counts.max() == 25
+
+
+class TestCornerFrequencies:
+    """Corners the band resolves, and those it does not."""
+
+    @pytest.mark.parametrize("seed", [1, 4, 6, 8])
+    def test_other_seeds_fit_without_failing(self, seed: int) -> None:
+        """Seeds where undamped Gauss-Newton steps failed: every event now gets a
+        status, every resolved corner lies inside its grid, and the resolved
+        corners come back within 0.1 rms in log10."""
+        case = local_spectra(seed, n_events=40)
+        result = invert_git(
+            case.table, site_reference=case.reference_sites(), smoothing=0.015
+        )
+        fit = fit_sources(result, spreading=_spreading(case))
+        table = fit.table
+        assert set(table["fc_status"]) <= {
+            "resolved",
+            "above band",
+            "below band",
+            "unresolved",
+        }
+        resolved = table[table["fc_status"] == "resolved"]
+        assert resolved["fc"].max() < 3 * case.frequencies.max()
+        assert table.loc[table["fc_status"] != "resolved", "fc"].isna().all()
+        errors = _mw_fc_errors(fit, case)
+        assert np.sqrt(np.mean(errors["log_fc"] ** 2)) < 0.1
+        assert np.sqrt(np.mean(errors["mw"] ** 2)) < 0.05
+
+    def test_a_corner_above_the_band_is_a_lower_limit(self) -> None:
+        """Seed 8 has small events whose corners lie above 25 Hz. They come back
+        as "above band", fc nan and fc_lower a limit, and their true corners lie
+        above 0.9 times it. Their Mw is kept."""
+        case = local_spectra(8)
+        result = invert_git(
+            case.table, site_reference=case.reference_sites(), smoothing=0.015
+        )
+        fit = fit_sources(result, spreading=_spreading(case))
+        both = fit.table.merge(case.events, on="event", suffixes=("", "_true"))
+        above = both[both["fc_status"] == "above band"]
+        assert len(above) >= 3
+        assert above["fc"].isna().all()
+        assert (above["fc_true"] >= 0.9 * above["fc_lower"]).all()
+        assert above["mw"].notna().all()
 
 
 class TestFrequencyChecks:

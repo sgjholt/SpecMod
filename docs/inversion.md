@@ -939,7 +939,11 @@ none either; the site reference fixes it:
 | a site label, `"NET.STA"` | that station's term is 0 | that station's response |
 | `{label: known, ...}` | the mean over those stations of term minus known response is 0; `known` a number or a function of frequency | nothing, if the known responses are right |
 
-`result.site_reference` records, for each frequency, what held.
+`result.site_reference` records, for each frequency, what held, and the
+`reference_stations` column of `result.frequencies` how many stations it
+averaged over. A reference station the table never has is refused. A sum
+over different stations at different frequencies is warned of: its level
+can step between frequencies where the stations change.
 
 `table` holds one row per record and frequency:
 
@@ -1006,15 +1010,41 @@ lies within that frequency's distances); `git.sites` has `station`,
 ### Moment, magnitude and corner frequency
 
 `fit_sources(result, ...)` fits
-$\log_{10} E_i(f) = \log_{10}\Omega_i + n \log_{10}(2\pi f) - \log_{10}(1 + (f/f_c)^\gamma)$
+$\log_{10} E_i(f) = \log_{10}\Omega_i + n \log_{10}(2\pi f) - \log_{10}(1 + (f/f_c)^\gamma) + c(f)$
 to every event's source spectrum, weighted by its standard errors: `motion`
 sets $n$ (0 for displacement) and `gamma` is 2. $M_0$ is
 `seismic_moment(Omega, reference_km)` with `constants` and `spreading`
 (default $1/R$), since the source spectrum is at the reference distance.
 `attenuation` (from `fit_attenuation`, below) first removes the anelastic
 decay over the reference distance, which otherwise acts as a small kappa.
+
+Each event's corner is found on a grid from a third of its lowest frequency
+to three times its highest, the level solved exactly at each corner, so no
+step can diverge; the resolved events are then refined together by
+`solve(misfit, algorithm)` for their standard errors. `fc_lower` and
+`fc_upper` bound the corners whose fit is within `fc_interval` (4, about two
+standard errors) in $\chi^2$ of the best:
+
+| `fc_status` | That range | `fc` | `mw` |
+|---|---|---|---|
+| `"resolved"` | closes inside the grid | fitted, with `fc_stderr` | fitted |
+| `"above band"` | stays open upward | `nan`; `fc_lower` is a lower limit | fitted |
+| `"below band"` | stays open downward | `nan`; `fc_upper` is an upper limit | `nan`: only $\Omega f_c^2$ is fixed |
+| `"unresolved"` | open both ways | `nan` | `nan` |
+
 `fit.table` has `event`, `log10_omega`, `m0`, `mw` with `mw_stderr`, `fc`
-with `fc_stderr`, `frequencies` and `misfit`.
+with `fc_stderr`, `fc_lower`, `fc_upper`, `fc_status`, `frequencies` and
+`misfit`.
+
+$c(f)$ (`correction`) is one value per frequency, shared by every event and
+zero at the lowest: what reaches every source spectrum alike, such as the
+mean site response under a sum reference, or a path error near the
+reference distance. It is on by default after `site_reference="sum"` and off
+otherwise; `fit.correction` has `frequency`, `c` and `stderr`. It assumes
+every event falls off with the same `gamma`, and the data fix it only
+through events of different corners: it is refused with fewer than
+`min_events` (3) resolved corners, or corners spanning less than
+`min_corner_range` (0.3) in $\log_{10}$.
 
 ```python
 import numpy as np
@@ -1026,6 +1056,7 @@ sources = fit_sources(
     known_mw=spectra.known_mw,
     attenuation=attenuation,
 )
+print(sources.table["fc_status"].value_counts())
 both = sources.table.merge(spectra.events, on="event", suffixes=("", "_true"))
 mw_error = both["mw"] - both["mw_true"]
 fc_error = np.log10(both["fc"] / both["fc_true"])
@@ -1042,7 +1073,7 @@ events' corner frequencies, where their spectra are flat. It cannot correct
 the site reference at higher frequencies, and every `fc` stays as fitted.
 
 On the two cases (seed 0), with the rock stations' known responses as the
-reference and the reference-distance decay removed:
+reference, the reference-distance decay removed and no correction:
 
 | | local | regional |
 |---|---|---|
@@ -1050,29 +1081,65 @@ reference and the reference-distance decay removed:
 | site, rms | 0.015 | 0.031 |
 | Mw error, mean and rms | -0.002, 0.008 | -0.021, 0.022 |
 | Mw after the known-Mw offset, mean | +0.004 | +0.002 |
-| $\log_{10} f_c$ error, mean and rms | -0.020, 0.043 | +0.048, 0.051 |
-| error over standard error, Mw and $f_c$ | 0.65, 0.71 | 0.60, 0.54 |
+| $\log_{10} f_c$ error, mean and rms | -0.023, 0.037 | +0.048, 0.051 |
+| error over standard error, Mw and $f_c$ | 0.66, 0.70 | 0.60, 0.54 |
 
-Without `attenuation`, the local Mw error is -0.025 and the $f_c$ error
--0.041 on average.
+On seeds 0 to 2, the corners of these fits are off by +0.07 to +0.085 on
+average on the regional case and -0.01 to +0.06 on the local one: an error
+every event shares. With `correction=True` it falls to -0.011 to +0.010
+(local, seeds 0 to 2) and +0.002 to +0.006 (regional, seeds 1 and 2), with
+error bars that match (spreads 0.79 to 1.17).
 
 ### The site reference and the corner frequency
 
 With `site_reference="sum"`, the mean site response goes into every source
-spectrum. Its kappa steepens the spectra at high frequency, and the corner
-frequencies come out low:
+spectrum. Its kappa steepens the spectra at high frequency; without the
+correction the corner frequencies come out low, and with it they come back:
 
 ```python
 summed = invert_git(spectra.table, site_reference="sum", smoothing=git.smoothing)
-summed_fit = fit_sources(summed, spreading=lambda r: 10 ** spectra.log10_g(np.asarray(r)), attenuation=attenuation)
-both = summed_fit.table.merge(spectra.events, on="event", suffixes=("", "_true"))
-print(f"log10 fc error with the sum: {np.log10(both['fc'] / both['fc_true']).mean():+.3f}")
+for shared in (False, True):
+    summed_fit = fit_sources(
+        summed,
+        spreading=lambda r: 10 ** spectra.log10_g(np.asarray(r)),
+        known_mw=spectra.known_mw,
+        correction=shared,
+    )
+    both = summed_fit.table.merge(spectra.events, on="event", suffixes=("", "_true"))
+    error = np.log10(both["fc"] / both["fc_true"])
+    print(f"correction={shared}: log10 fc error {error.mean():+.3f} mean, {np.sqrt(np.mean(error**2)):.3f} rms")
+print(summed_fit.correction.round(3).tail(3))
 ```
 
-On the local case, whose sites average a kappa of 0.0245 s, the corner
-frequencies come out 0.37 low in $\log_{10}$ (a factor 2.3), against 0.02
-with the rock references; Mw is off by -0.004. Use a reference whose
-response is known when the corner frequency matters.
+| Case (sum reference) | $\log_{10} f_c$, no correction | with correction | Mw with correction, before and after the known-Mw offset |
+|---|---|---|---|
+| local, seeds 0, 1, 2 | -0.35, -0.32, -0.34 | +0.002, -0.011, +0.009 | -0.003 to -0.055; -0.005 to +0.003 |
+| regional, seeds 0, 1, 2 | -0.063, -0.066, -0.073 | +0.005, +0.002, +0.006 | -0.036 to -0.064; -0.002 to +0.002 |
+
+The local sites average a kappa of 0.0245 s, which is what $c(f)$ takes up:
+it falls to about -0.87 at 25 Hz. With the correction, Mw comes out low
+before the known-Mw offset, because the correction and the levels share the
+long-period end; check Mw after the offset.
+
+The correction assumes one falloff for every event. With source spectra
+falling as $f^{-1.7}$ or $f^{-2.5}$ and $\gamma = 2$ fitted (seed 0, sum
+reference, correction on):
+
+| True falloff | local $\log_{10} f_c$, mean and rms | regional $\log_{10} f_c$, mean and rms | Mw after the offset, rms |
+|---|---|---|---|
+| 1.7 | -0.061, 0.099 | -0.009, 0.071 | 0.012 (local), 0.015 (regional) |
+| 2.5 | +0.021, 0.093 | +0.018, 0.145 | 0.015 (local), 0.036 (regional) |
+
+```python
+steep = local_spectra(0, falloff=2.5)
+steep_fit = fit_sources(
+    invert_git(steep.table, site_reference="sum", smoothing=git.smoothing),
+    spreading=lambda r: 10 ** steep.log10_g(np.asarray(r)),
+)
+both = steep_fit.table.merge(steep.events, on="event", suffixes=("", "_true"))
+error = np.log10(both["fc"] / both["fc_true"])
+print(f"true falloff 2.5, gamma 2: {error.mean():+.3f} mean, {np.sqrt(np.mean(error**2)):.3f} rms")
+```
 
 ### Attenuation
 

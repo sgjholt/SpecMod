@@ -381,6 +381,49 @@ def _frequency_tables(
     )
 
 
+def _reference_count(reference: SiteReference, frame: Any) -> int:
+    """How many stations a frequency's site reference averages over."""
+    if _SITE_LABEL not in frame.columns:
+        return 0
+    present = set(frame[_SITE_LABEL])
+    if isinstance(reference, str):
+        return len(present) if reference == "sum" else int(reference in present)
+    return sum(1 for label in reference if label in present)
+
+
+def _check_reference(
+    reference: SiteReference, prepared: Mapping[float, tuple[Any, str | None]]
+) -> None:
+    """Refuse reference stations the table never has; warn when a sum
+    reference averages over different stations at different frequencies."""
+    sets = [
+        frozenset(frame[_SITE_LABEL])
+        for frame, why in prepared.values()
+        if why is None and _SITE_LABEL in frame.columns
+    ]
+    if not sets:
+        return
+    seen = frozenset().union(*sets)
+    if isinstance(reference, str) and reference == "sum":
+        if len(set(sets)) > 1:
+            sizes = sorted({len(s) for s in sets})
+            warnings.warn(
+                f"the sum reference averages over different stations at "
+                f"different frequencies ({sizes[0]} to {sizes[-1]} stations): "
+                f"its level can step between frequencies. The frequency table's "
+                f"reference_stations column gives the count at each",
+                stacklevel=3,
+            )
+        return
+    labels = [reference] if isinstance(reference, str) else list(reference)
+    missing = [label for label in labels if label not in seen]
+    if missing:
+        raise ValueError(
+            f"reference stations not in the table at any frequency: {missing}. "
+            f"Site labels are NET.STA, for instance {sorted(seen)[:3]}"
+        )
+
+
 def _report(
     frequency: float,
     frame: Any,
@@ -504,6 +547,7 @@ def invert_git(
     }
 
     prepared = _prepare_all(table, wanted, options, min_records)
+    _check_reference(site_reference, prepared)
 
     curve: LCurve | None = None
     if smoothing == "auto":
@@ -550,6 +594,7 @@ def invert_git(
             except ValueError as error:
                 why = str(error)
         reports.append(_report(f, frame, event_column, solution, why))
+        reports[-1]["reference_stations"] = _reference_count(site_reference, frame)
         if solution is None:
             continue
         solutions[f] = solution
@@ -630,6 +675,10 @@ def _scan(
 
 MOTION_POWER = {"displacement": 0, "velocity": 1, "acceleration": 2}
 
+#: How far beyond an event's band the corner-frequency grid reaches, as a
+#: factor on either side.
+FC_GRID_REACH = 3.0
+
 
 @dataclass(frozen=True)
 class SourceFit:
@@ -638,18 +687,170 @@ class SourceFit:
     ``table`` has one row per event: ``event``, ``log10_omega`` (the
     long-period level of :math:`E_i`, displacement, at the reference
     distance) with ``log10_omega_stderr``, ``m0``, ``mw`` with ``mw_stderr``,
-    ``fc`` with ``fc_stderr``, ``frequencies`` (how many were fitted) and
-    ``misfit`` (root mean square residual over those, in ``log10``). With
-    ``known_mw``, ``offset`` is the mean of known minus fitted ``log10 M0``
-    over the known events, ``offset_spread`` its standard deviation, and
-    ``mw_calibrated`` is ``mw`` shifted by it.
+    ``fc`` with ``fc_stderr``, ``fc_lower`` and ``fc_upper`` (where the fit is
+    within ``fc_interval`` in chi-square of its best), ``fc_status``,
+    ``frequencies`` and ``misfit``. ``fc_status`` is ``"resolved"`` when that
+    interval closes inside the corner grid (a third of the lowest frequency
+    fitted to three times the highest); ``"above band"`` when it stays open upward
+    (``fc`` is ``nan`` and ``fc_lower`` a lower limit); ``"below band"`` when
+    it stays open downward (``fc_upper`` an upper limit, and ``mw`` is
+    ``nan``, the level being unresolved); ``"unresolved"`` when open both
+    ways. With ``known_mw``, ``offset`` is the mean of known minus fitted
+    ``log10 M0`` over the known events, ``offset_spread`` its standard
+    deviation, and ``mw_calibrated`` is ``mw`` shifted by it. ``correction``,
+    with the shared correction on, has ``frequency``, ``c`` and ``stderr``.
     """
 
     table: Any
-    solution: Solution
+    solution: Solution | None
     offset: float = float("nan")
     offset_spread: float = float("nan")
     known: int = 0
+    correction: Any = None
+
+
+def _shape(
+    frequency: NDArray[np.float64], log_fc: NDArray[np.float64], gamma: float
+) -> NDArray[np.float64]:
+    """``log10(1 + (f / fc)^gamma)`` for every corner (rows) and frequency."""
+    ratio = frequency[None, :] / 10.0 ** log_fc[:, None]
+    return np.asarray(np.log10(1.0 + ratio**gamma))
+
+
+def _profile(
+    y: NDArray[np.float64],
+    weight: NDArray[np.float64],
+    frequency: NDArray[np.float64],
+    grid: NDArray[np.float64],
+    gamma: float,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Chi-square and the best level at each corner of ``grid``, the level
+    solved exactly for each. ``y`` has the motion term and any correction
+    taken off."""
+    shape = _shape(frequency, grid, gamma)
+    level = ((y[None, :] + shape) * weight).sum(axis=1) / weight.sum()
+    chi2 = (((y[None, :] + shape - level[:, None]) ** 2) * weight).sum(axis=1)
+    return chi2, level
+
+
+def _corner_grid(frequency: NDArray[np.float64]) -> NDArray[np.float64]:
+    low = math.log10(frequency.min() / FC_GRID_REACH)
+    high = math.log10(frequency.max() * FC_GRID_REACH)
+    return np.linspace(low, high, 241)
+
+
+def _interval(
+    chi2: NDArray[np.float64], grid: NDArray[np.float64], width: float
+) -> tuple[float, float, bool, bool]:
+    """The corners within ``width`` of the best chi-square, and whether that
+    range stays open at the bottom or the top of the grid."""
+    inside = np.flatnonzero(chi2 <= chi2.min() + width)
+    low, high = int(inside.min()), int(inside.max())
+    return float(grid[low]), float(grid[high]), low == 0, high == grid.size - 1
+
+
+def _grid_fits(
+    rows: Any,
+    correction: NDArray[np.float64],
+    frequency_code: NDArray[np.int64],
+    *,
+    gamma: float,
+    power: int,
+    width: float,
+) -> dict[Hashable, dict[str, Any]]:
+    """Each event's corner and level by grid search, given the correction."""
+    fits: dict[Hashable, dict[str, Any]] = {}
+    for event, part in rows.groupby("event", sort=True):
+        index = part.index.to_numpy()
+        f = part["frequency"].to_numpy(dtype=np.float64)
+        y = (
+            part["log10_e"].to_numpy(dtype=np.float64)
+            - power * np.log10(2 * np.pi * f)
+            - correction[frequency_code[index]]
+        )
+        weight = 1.0 / part["stderr"].to_numpy(dtype=np.float64) ** 2
+        grid = _corner_grid(f)
+        chi2, level = _profile(y, weight, f, grid, gamma)
+        best = int(np.argmin(chi2))
+        low, high, open_low, open_high = _interval(chi2, grid, width)
+        if open_low and open_high:
+            status = "unresolved"
+        elif open_high:
+            status = "above band"
+        elif open_low:
+            status = "below band"
+        else:
+            status = "resolved"
+        fits[event] = {
+            "log_fc": float(grid[best]),
+            "level": float(level[best]),
+            "low": low,
+            "high": high,
+            "status": status,
+        }
+    return fits
+
+
+def _alternate(
+    rows: Any,
+    frequency_code: NDArray[np.int64],
+    n_frequencies: int,
+    *,
+    gamma: float,
+    power: int,
+    shared: bool,
+    width: float,
+) -> tuple[dict[Hashable, dict[str, Any]], NDArray[np.float64]]:
+    """Grid fits per event, alternated with the shared correction's weighted
+    mean residual per frequency (zero at the lowest), to convergence."""
+    correction = np.zeros(n_frequencies)
+    fits = _grid_fits(
+        rows, correction, frequency_code, gamma=gamma, power=power, width=width
+    )
+    if not shared:
+        return fits, correction
+    f = rows["frequency"].to_numpy(dtype=np.float64)
+    weight = 1.0 / rows["stderr"].to_numpy(dtype=np.float64) ** 2
+    for _ in range(100):
+        level = rows["event"].map({e: v["level"] for e, v in fits.items()})
+        log_fc = rows["event"].map({e: v["log_fc"] for e, v in fits.items()})
+        usable = (
+            rows["event"]
+            .map({e: v["status"] != "below band" for e, v in fits.items()})
+            .to_numpy(dtype=bool)
+        )
+        model = (
+            level.to_numpy()
+            + power * np.log10(2 * np.pi * f)
+            - np.log10(1 + (f / 10.0 ** log_fc.to_numpy()) ** gamma)
+        )
+        residual = rows["log10_e"].to_numpy() - model
+        total = np.bincount(
+            frequency_code[usable],
+            weights=(weight * residual)[usable],
+            minlength=n_frequencies,
+        )
+        norm = np.bincount(
+            frequency_code[usable], weights=weight[usable], minlength=n_frequencies
+        )
+        # ``residual`` is observed minus the events' model, the correction
+        # not subtracted, so its weighted mean is the new correction itself.
+        new = np.where(norm > 0, total / np.where(norm > 0, norm, 1.0), 0.0)
+        new = new - new[0]
+        change = float(np.max(np.abs(new - correction)))
+        correction = new
+        fits = _grid_fits(
+            rows, correction, frequency_code, gamma=gamma, power=power, width=width
+        )
+        if change < 1e-6:
+            break
+    return fits, correction
+
+
+def _uses_sum(result: GeneralisedInversion) -> bool:
+    return bool(result.site_reference) and all(
+        text.startswith("mean of all") for text in result.site_reference.values()
+    )
 
 
 def fit_sources(
@@ -663,36 +864,57 @@ def fit_sources(
     frequency_range: tuple[float, float] | None = None,
     known_mw: Mapping[Hashable, float] | None = None,
     attenuation: AttenuationFit | None = None,
+    correction: bool | None = None,
+    fc_interval: float = 4.0,
+    min_events: int = 3,
+    min_corner_range: float = 0.3,
     misfit: Misfit | str = "least_squares",
     algorithm: Algorithm | str = "direct",
 ) -> SourceFit:
     """Fit ``log10 E_i(f) = log10 Omega_i + n log10(2 pi f)
-    - log10(1 + (f / fc_i)^gamma)`` to each event's source spectrum.
+    - log10(1 + (f / fc_i)^gamma) + c(f)`` to each event's source spectrum.
 
     ``motion`` sets ``n`` (0 for displacement spectra). Each value is weighted
     by its standard error from the inversion. :math:`M_0` is
     ``seismic_moment(Omega, reference_km)`` with ``constants`` and
     ``spreading`` (by default ``1/R``): the source spectrum is at the
-    reference distance, so its level holds the spreading to it.
+    reference distance, so its level holds the spreading to it. The source
+    spectrum also holds the anelastic decay over the reference distance;
+    ``attenuation`` (from :func:`fit_attenuation`) removes it first.
 
-    The source spectrum also holds the anelastic decay over the reference
-    distance; ``attenuation`` (from :func:`fit_attenuation`) removes it
-    first.
+    Each event's corner is first found on a grid from a third of its lowest
+    frequency to three times its highest, the level solved exactly at each
+    corner, so no step can diverge. ``fc_lower`` and ``fc_upper`` bound the
+    corners whose fit is within ``fc_interval`` (4, about two standard
+    errors) in chi-square of the best. Where that range stays open up to an
+    end of the grid, the band does not resolve the corner: ``fc_status`` says
+    which way, and ``fc`` is ``nan``.
+    The resolved events, and the levels of those whose corner lies above the
+    band, are then refined together by :meth:`~specmod.inversion.Problem.solve`
+    with ``misfit`` and ``algorithm``, from the grid's values, for their
+    standard errors.
+
+    ``correction`` adds ``c(f)``, one value per frequency shared by every
+    event, zero at the lowest frequency: what a site reference puts into every
+    source spectrum, such as the mean kappa of a sum-to-zero reference. It is
+    on by default when the inversion's site reference was the sum, off
+    otherwise. It assumes every event shares the falloff ``gamma``, and the
+    data fix it only through events of different corners: it is refused with
+    fewer than ``min_events`` resolved corners or a spread of them under
+    ``min_corner_range`` in ``log10``.
 
     ``known_mw`` measures how far the site reference leaves the long-period
     level off: the mean of known minus fitted ``log10 M0`` over the known
     events. It is reported, and applied to every event as ``mw_calibrated``.
     It holds below the known events' corner frequencies, where their spectra
-    are flat; it cannot correct the reference's error at higher frequencies,
-    and leaves every ``fc`` as fitted.
+    are flat, and leaves every ``fc`` as fitted.
     """
-    import pandas as pd  # noqa: PLC0415
-
     if motion not in MOTION_POWER:
         raise ValueError(
             f"motion must be one of {sorted(MOTION_POWER)}, got {motion!r}"
         )
     rows = result.sources[np.isfinite(result.sources["stderr"])]
+    rows = rows[rows["stderr"] > 0]
     if frequency_range is not None:
         low, high = frequency_range
         rows = rows[(rows["frequency"] >= low) & (rows["frequency"] <= high)]
@@ -700,82 +922,261 @@ def fit_sources(
         rows = rows[rows["event"].isin(set(events))]
     if rows.empty:
         raise ValueError("no source spectrum values to fit")
-    event_code, labels = codes(rows["event"])
-    frequency = rows["frequency"].to_numpy(dtype=np.float64)
-    observed = rows["log10_e"].to_numpy(dtype=np.float64)
+    rows = rows.reset_index(drop=True)
     if attenuation is not None:
-        observed = observed - attenuation.reference_path(frequency)
+        rows = rows.assign(
+            log10_e=rows["log10_e"]
+            - attenuation.reference_path(rows["frequency"].to_numpy())
+        )
+    shared = _uses_sum(result) if correction is None else bool(correction)
+    frequency_code, frequencies = codes(rows["frequency"])
     power = MOTION_POWER[motion]
+    fits, start_correction = _alternate(
+        rows,
+        frequency_code,
+        len(frequencies),
+        gamma=gamma,
+        power=power,
+        shared=shared,
+        width=fc_interval,
+    )
+    resolved = [e for e, v in fits.items() if v["status"] == "resolved"]
+    if shared:
+        spread = (
+            max(fits[e]["log_fc"] for e in resolved)
+            - min(fits[e]["log_fc"] for e in resolved)
+            if resolved
+            else 0.0
+        )
+        if len(resolved) < min_events or spread < min_corner_range:
+            raise ValueError(
+                f"the shared correction c(f) needs events of different corner "
+                f"frequencies: {len(resolved)} resolved corners spanning "
+                f"{spread:.2f} in log10, against min_events={min_events} and "
+                f"min_corner_range={min_corner_range}. Pass correction=False, or "
+                f"use a site reference of known response"
+            )
+    solution = _refine(
+        rows,
+        fits,
+        frequency_code,
+        frequencies,
+        start_correction,
+        gamma=gamma,
+        power=power,
+        shared=shared,
+        misfit=misfit,
+        algorithm=algorithm,
+    )
+    return _source_table(
+        result,
+        rows,
+        fits=fits,
+        solution=solution,
+        frequencies=frequencies,
+        shared=shared,
+        constants=constants,
+        spreading=spreading,
+        known_mw=known_mw,
+    )
+
+
+def _refine(
+    rows: Any,
+    fits: Mapping[Hashable, Mapping[str, Any]],
+    frequency_code: NDArray[np.int64],
+    frequencies: Sequence[Hashable],
+    correction: NDArray[np.float64],
+    *,
+    gamma: float,
+    power: int,
+    shared: bool,
+    misfit: Misfit | str,
+    algorithm: Algorithm | str,
+) -> Solution:
+    """Levels, resolved corners and the correction refined together from the
+    grid's values. Events whose level is unresolved are left out; those with a
+    corner above the band keep it at the grid's value."""
+    keep = (
+        rows["event"]
+        .map({e: v["status"] in ("resolved", "above band") for e, v in fits.items()})
+        .to_numpy(dtype=bool)
+    )
+    part = rows[keep].reset_index(drop=True)
+    code = frequency_code[keep]
+    level_code, level_labels = codes(part["event"])
+    corner_labels = tuple(e for e in level_labels if fits[e]["status"] == "resolved")
+    corner_position = {e: i for i, e in enumerate(corner_labels)}
+    has_corner = np.array(
+        [e in corner_position for e in part["event"]], dtype=np.float64
+    )
+    corner_code = np.array(
+        [corner_position.get(e, 0) for e in part["event"]], dtype=np.int64
+    )
+    fixed = np.array([fits[e]["log_fc"] for e in part["event"]], dtype=np.float64)
 
     def model(params: Any, data: Any) -> jax.Array:
-        level = params["log10_omega"][data["event"]]
-        corner = 10.0 ** params["log10_fc"][data["event"]]
-        shape = jnp.log10(1.0 + (data["frequency"] / corner) ** gamma)
-        motion_term = power * jnp.log10(2.0 * jnp.pi * data["frequency"])
-        return jnp.asarray(level + motion_term - shape)
+        f = data["frequency"]
+        log_fc = (
+            data["has_corner"] * params["log10_fc"][data["corner"]]
+            + (1.0 - data["has_corner"]) * data["fixed_fc"]
+            if corner_labels
+            else data["fixed_fc"]
+        )
+        shape = jnp.log10(1.0 + (f / 10.0**log_fc) ** gamma)
+        value = (
+            params["log10_omega"][data["event"]]
+            + power * jnp.log10(2.0 * jnp.pi * f)
+            - shape
+        )
+        if shared:
+            value = value + params["correction"][data["code"]]
+        return jnp.asarray(value)
 
-    low_end = rows.sort_values("frequency").groupby("event").head(2)
-    start_level = low_end.groupby("event")["log10_e"].mean() - power * np.log10(
-        2 * np.pi * low_end.groupby("event")["frequency"].mean()
-    )
+    parameters: dict[str, Sequence[Hashable]] = {"log10_omega": level_labels}
+    initial: dict[str, Any] = {"log10_omega": [fits[e]["level"] for e in level_labels]}
+    if corner_labels:
+        parameters["log10_fc"] = corner_labels
+        initial["log10_fc"] = [fits[e]["log_fc"] for e in corner_labels]
+    constraints: list[Constraint] = []
+    if shared:
+        parameters["correction"] = tuple(frequencies)
+        initial["correction"] = correction
+        constraints.append(hard("lowest frequency", lambda p: p["correction"][:1]))
     problem = Problem(
-        parameters={"log10_omega": labels, "log10_fc": labels},
+        parameters=parameters,
         terms=[Term("omega-squared", model)],
-        data={"event": event_code, "frequency": frequency},
-        observed=observed,
-        sigma=rows["stderr"].to_numpy(dtype=np.float64),
-        initial={
-            "log10_omega": [float(start_level[e]) for e in labels],
-            "log10_fc": float(np.log10(np.median(frequency))),
+        data={
+            "event": level_code,
+            "frequency": part["frequency"].to_numpy(dtype=np.float64),
+            "code": code,
+            "has_corner": has_corner,
+            "corner": corner_code,
+            "fixed_fc": fixed,
         },
+        observed=part["log10_e"].to_numpy(dtype=np.float64),
+        sigma=part["stderr"].to_numpy(dtype=np.float64),
+        constraints=constraints,
+        initial=initial,
     )
-    solution = problem.solve(misfit, algorithm)
-    level = solution.parameters["log10_omega"]
-    level_err = solution.stderr["log10_omega"]
-    log_fc = solution.parameters["log10_fc"]
-    log_fc_err = solution.stderr["log10_fc"]
-    m0 = seismic_moment(
-        10.0**level,
-        np.full(level.size, result.reference_km),
-        constants=constants,
-        spreading=spreading,  # type: ignore[arg-type]
+    try:
+        return problem.solve(misfit, algorithm)
+    except UnderdeterminedError as error:
+        if shared:
+            raise ValueError(
+                "the shared correction c(f) is not fixed by these spectra: "
+                + str(error).splitlines()[0]
+            ) from None
+        raise
+
+
+def _by_label(
+    solution: Solution, block: str
+) -> tuple[dict[Hashable, float], dict[Hashable, float]]:
+    """A block's values and standard errors by label; empty if absent."""
+    if block not in solution.parameters:
+        return {}, {}
+    labels = solution.labels[block]
+    return (
+        dict(zip(labels, solution.parameters[block].tolist(), strict=True)),
+        dict(zip(labels, solution.stderr[block].tolist(), strict=True)),
     )
-    residual = pd.Series(solution.residuals * problem.sigma).groupby(event_code)
-    table = pd.DataFrame(
-        {
-            "event": labels,
-            "log10_omega": level,
-            "log10_omega_stderr": level_err,
-            "m0": m0,
-            "mw": moment_magnitude(m0),
-            "mw_stderr": (2.0 / 3.0) * level_err,
-            "fc": 10.0**log_fc,
-            "fc_stderr": 10.0**log_fc * math.log(10.0) * log_fc_err,
-            "frequencies": np.bincount(event_code, minlength=len(labels)),
-            "misfit": np.sqrt(
-                residual.apply(lambda r: float(np.mean(r**2)))
-            ).to_numpy(),
-        }
+
+
+def _source_table(
+    result: GeneralisedInversion,
+    rows: Any,
+    *,
+    fits: Mapping[Hashable, Mapping[str, Any]],
+    solution: Solution,
+    frequencies: Sequence[Hashable],
+    shared: bool,
+    constants: MediumConstants | None,
+    spreading: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
+    known_mw: Mapping[Hashable, float] | None,
+) -> SourceFit:
+    """The per-event table, the correction and the known-Mw offset."""
+    import pandas as pd  # noqa: PLC0415
+
+    events = sorted(fits, key=str)
+    level, level_err = _by_label(solution, "log10_omega")
+    corner, corner_err = _by_label(solution, "log10_fc")
+    residual = pd.Series(solution.residuals).groupby(
+        rows.loc[rows["event"].isin(set(level)), "event"].to_numpy()
     )
-    offset = spread = float("nan")
+    rms = residual.apply(lambda r: float(np.sqrt(np.mean(r**2)))).to_dict()
+    nan = float("nan")
+    records = []
+    for event in events:
+        fit = fits[event]
+        omega = level.get(event, nan)
+        log_fc = corner.get(event, nan)
+        log_fc_err = corner_err.get(event, nan)
+        records.append(
+            {
+                "event": event,
+                "log10_omega": omega,
+                "log10_omega_stderr": level_err.get(event, nan),
+                "fc": 10.0**log_fc,
+                "fc_stderr": 10.0**log_fc * math.log(10.0) * log_fc_err,
+                "fc_lower": nan
+                if fit["status"] in ("below band", "unresolved")
+                else 10.0 ** fit["low"],
+                "fc_upper": nan
+                if fit["status"] in ("above band", "unresolved")
+                else 10.0 ** fit["high"],
+                "fc_status": fit["status"],
+                "frequencies": int((rows["event"] == event).sum()),
+                "misfit": rms.get(event, nan),
+            }
+        )
+    table = pd.DataFrame(records)
+    finite = np.isfinite(table["log10_omega"].to_numpy())
+    m0 = np.full(len(table), nan)
+    if finite.any():
+        m0[finite] = seismic_moment(
+            10.0 ** table.loc[finite, "log10_omega"].to_numpy(),
+            np.full(int(finite.sum()), result.reference_km),
+            constants=constants,
+            spreading=spreading,  # type: ignore[arg-type]
+        )
+    mw = np.full(len(table), nan)
+    mw[finite] = moment_magnitude(m0[finite])
+    table.insert(3, "m0", m0)
+    table.insert(4, "mw", mw)
+    table.insert(5, "mw_stderr", (2.0 / 3.0) * table["log10_omega_stderr"])
+
+    correction_table = None
+    if shared:
+        correction_table = pd.DataFrame(
+            {
+                "frequency": list(frequencies),
+                "c": solution.parameters["correction"],
+                "stderr": solution.stderr["correction"],
+            }
+        )
+    offset = spread = nan
     known = 0
     if known_mw:
-        present = [e for e in known_mw if e in set(labels)]
+        usable = table.set_index("event")["m0"].dropna()
+        present = [e for e in known_mw if e in usable.index]
         if not present:
             raise KeyError(
-                f"no known event has a fitted spectrum: {sorted(known_mw, key=str)}"
+                f"no known event has a fitted level: {sorted(known_mw, key=str)}"
             )
-        fitted = table.set_index("event").loc[present, "m0"].to_numpy()
         target = np.array([1.5 * float(known_mw[e]) + 9.1 for e in present])
-        differences = target - np.log10(fitted)
+        differences = target - np.log10(usable.loc[present].to_numpy())
         offset = float(np.mean(differences))
-        spread = (
-            float(np.std(differences, ddof=1)) if len(present) > 1 else float("nan")
-        )
+        spread = float(np.std(differences, ddof=1)) if len(present) > 1 else nan
         known = len(present)
         table["mw_calibrated"] = table["mw"] + (2.0 / 3.0) * offset
     return SourceFit(
-        table=table, solution=solution, offset=offset, offset_spread=spread, known=known
+        table=table,
+        solution=solution,
+        offset=offset,
+        offset_spread=spread,
+        known=known,
+        correction=correction_table,
     )
 
 
